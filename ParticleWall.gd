@@ -178,7 +178,8 @@ func _apply_target_shape() -> void:
 	else:
 		mask = _valid_image_masks[_shape_index - SHAPES.size()]
 	_field.set_hole_mask(mask)
-	_link.set_target(mask, _shape_index)
+	# Vision uses the same hardened mask the particles see.
+	_link.set_target(_field.hole_mask if _field.hole_mask else mask, _shape_index)
 
 
 func _collect_image_masks() -> void:

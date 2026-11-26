@@ -14,9 +14,9 @@ ambient_light_energy = 0.0
 tonemap_mode = 2
 glow_enabled = true
 glow_normalized = true
-glow_intensity = 0.55
-glow_strength = 0.85
-glow_bloom = 0.2
+glow_intensity = 0.35
+glow_strength = 0.65
+glow_bloom = 0.05
 
 [node name="ParticleWall" type="Node3D" unique_id=984364063]
 script = ExtResource("1_script")

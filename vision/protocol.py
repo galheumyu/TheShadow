@@ -50,8 +50,8 @@ SHAPE_THRESHOLD = 128     # pixel values below this count as "shape"
 SHADOW_MAX_SIZE = (320, 180)   # sent shadow is downscaled to this: a full-size mask
                                # does not compress well and can exceed the datagram size
 SHADOW_SIZES = ((320, 180), (160, 90))   # tried in order until the message fits
-SHADOW_DILATE_PX = 10     # push the particle outline this far outside the real shadow:
-                          # the edge itself sits in the dark and cannot be seen
+SHADOW_DILATE_PX = 2      # small grow so outline stays visible; large dilate made a
+                          # ring around the hole that sucked far-wall particles inward
 SAFE_DATAGRAM = 8000      # some setups drop UDP datagrams well below the 64 KB limit
                           # (this machine: anything over ~9 KB fails with EMSGSIZE)
 
