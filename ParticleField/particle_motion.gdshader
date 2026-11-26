@@ -51,6 +51,15 @@ float next_rand(inout uint seed) {
 	return float(seed >> 16u) / 65535.0;
 }
 
+// Pass INDEX explicitly from start/process; do not access stage built-ins here.
+// Keep color timing tied to particle identity, independent of position and TIME.
+// INDEX also stays fixed after respawn, preventing periodic color jumps.
+// Preserve scale in CUSTOM.x; stable color patch lives in CUSTOM.w (rim role uses CUSTOM.y).
+float stable_color_offset(uint particle_index) {
+	uint seed = particle_index * 747796405u + 2891336453u;
+	return next_rand(seed);
+}
+
 float mask_at(vec2 uv) {
 	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
 		return 0.0;
@@ -243,7 +252,8 @@ void start() {
 	make_birth(uint(INDEX) * 747796405u + RANDOM_SEED + 2891336453u, uint(INDEX), pos, vel, sc, role, dir, col);
 
 	VELOCITY = vel;
-	CUSTOM = vec4(sc, role, dir, 0.0);
+	// x=scale, y=rim role, z=rim dir, w=stable color patch (hand/match hue system).
+	CUSTOM = vec4(sc, role, dir, stable_color_offset(uint(INDEX)));
 	TRANSFORM = mat4(
 		vec4(sc, 0.0, 0.0, 0.0),
 		vec4(0.0, sc, 0.0, 0.0),
@@ -267,7 +277,7 @@ void process() {
 			pos, vel, sc, role, dir, col
 		);
 		VELOCITY = vel;
-		CUSTOM = vec4(sc, role, dir, 0.0);
+		CUSTOM = vec4(sc, role, dir, stable_color_offset(uint(INDEX)));
 		TRANSFORM = mat4(
 			vec4(sc, 0.0, 0.0, 0.0),
 			vec4(0.0, sc, 0.0, 0.0),
@@ -279,6 +289,7 @@ void process() {
 		float sc = CUSTOM.x;
 		float role = CUSTOM.y;
 		float dir = CUSTOM.z;
+		float color_off = CUSTOM.w;
 		bool is_rim = role > 0.5;
 		vec3 pos = TRANSFORM[3].xyz;
 		vec2 vel = VELOCITY.xy;
@@ -415,7 +426,7 @@ void process() {
 		}
 
 		VELOCITY = vec3(vel, 0.0);
-		CUSTOM = vec4(sc, role, dir, 0.0);
+		CUSTOM = vec4(sc, role, dir, color_off);
 		TRANSFORM = mat4(
 			vec4(sc, 0.0, 0.0, 0.0),
 			vec4(0.0, sc, 0.0, 0.0),
