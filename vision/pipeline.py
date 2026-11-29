@@ -1,6 +1,7 @@
 """Glue: Godot target -> camera frame -> calibrated screen image -> shadow -> scores -> Godot."""
 from __future__ import annotations
 
+from collections import deque
 import logging
 import time
 from dataclasses import dataclass
@@ -9,7 +10,7 @@ from typing import Callable, Optional, Tuple
 import cv2
 import numpy as np
 
-from .calibration import Calibration, find_corners_auto_color
+from .calibration import Calibration, find_board_corners, find_corners_auto_color
 from .frame_source import FrameSource
 from .matcher import MatchTracker, compute_scores
 from .protocol import make_ack, make_calibrate_ack, make_match, parse_set_target
@@ -17,6 +18,8 @@ from .segmenter import ShadowSegmenter
 from .transport import UdpTransport
 
 log = logging.getLogger(__name__)
+
+HEARTBEAT_TIMEOUT = 6.0     # seconds without a message from Godot before exiting
 
 
 @dataclass
@@ -30,7 +33,9 @@ class VisionPipeline:
     def __init__(self, source: FrameSource, calibration: Optional[Calibration],
                  segmenter: ShadowSegmenter, tracker: MatchTracker,
                  transport: UdpTransport, work_size: Tuple[int, int] = (640, 360),
-                 target_fps: float = 30.0, calibration_path: Optional[str] = None):
+                 target_fps: float = 30.0, calibration_path: Optional[str] = None,
+                 heartbeat_timeout: float = HEARTBEAT_TIMEOUT):
+        self.camera_frame: Optional[np.ndarray] = None
         self.source = source
         self.calibration = calibration
         self.segmenter = segmenter
@@ -43,21 +48,39 @@ class VisionPipeline:
         self.frame_id = 0
         self.calibration_path = calibration_path
         self._calibrate_until = 0.0     # nonzero while a calibrate request is pending
-        self._calibrate_prev: Optional[np.ndarray] = None
-        self._calibrate_hits = 0
+        self._marker_inset = 0.0
+        self._sample_after = 0.0
+        self._corner_samples = deque()
+        self._use_board = False
+        self._detections = 0
         self._last_log = 0.0
+        # Watchdog: once Godot has sent a heartbeat, exit when it stops. Killing the
+        # process from Godot only works on a graceful quit.
+        self._heartbeat_seen = False
+        self._last_contact = time.monotonic()
+        self.heartbeat_timeout = heartbeat_timeout
         self._t0 = time.monotonic()
 
     def _handle_messages(self) -> None:
         for msg in self.transport.poll():
             kind = msg.get("type")
-            if kind == "set_target":
+            self._last_contact = time.monotonic()
+            if kind == "ping":
+                self._heartbeat_seen = True
+            elif kind == "set_target":
                 self._handle_set_target(msg)
             elif kind == "calibrate":
-                # The projector needs a frame or two to switch to the colour screen.
-                self._calibrate_until = time.monotonic() + 3.0
-                self._calibrate_prev = None
-                self._calibrate_hits = 0
+                inset = msg.get("inset", 0.0)
+                if not isinstance(inset, (int, float)) or not 0 <= inset < 0.5:
+                    self.transport.send(make_calibrate_ack(False, "invalid marker inset"))
+                    continue
+                self._use_board = msg.get("pattern") == "board_v1"
+                self._detections = 0
+                self._marker_inset = inset
+                now = time.monotonic()
+                self._sample_after = now + 1.0   # allow exposure and the projector to settle
+                self._calibrate_until = now + 8.0
+                self._corner_samples.clear()
                 log.info("calibration requested")
             else:
                 log.debug("ignoring message of type %r", kind)
@@ -92,36 +115,58 @@ class VisionPipeline:
         frame caught mid-transition (or a hand moving through the shot) does not get
         baked into the calibration.
         """
+        now = time.monotonic()
+        if now >= self._calibrate_until:
+            self._calibrate_until = 0.0
+            reason = "no stable green screen in view"
+            if self._use_board:
+                reason = ("keep the calibration board still" if self._detections >= 12
+                          else "keep at least three corner markers visible and in focus")
+            log.warning("Calibration timed out: %s (%d detected frames)", reason, self._detections)
+            self.transport.send(make_calibrate_ack(False, reason))
+            return
+        if now < self._sample_after:
+            return
         h, w = frame.shape[:2]
-        corners = find_corners_auto_color(frame)
+        corners = find_board_corners(frame) if self._use_board else find_corners_auto_color(frame)
         if corners is None:
-            self._calibrate_prev = None
-            self._calibrate_hits = 0
-            if time.monotonic() > self._calibrate_until:
-                self._calibrate_until = 0.0
-                log.warning("calibration failed: no coloured screen in view")
-                self.transport.send(make_calibrate_ack(False, "no coloured screen in view"))
             return
-        if self._calibrate_prev is not None and \
-                np.abs(corners - self._calibrate_prev).max() < 8.0:
-            self._calibrate_hits += 1
-        else:
-            self._calibrate_hits = 1
-        self._calibrate_prev = corners
-        if self._calibrate_hits < 3:
+        self._detections += 1
+        while self._corner_samples and self._corner_samples[0][0] < now - 3.0:
+            self._corner_samples.popleft()
+        self._corner_samples.append((now, corners))
+        if len(self._corner_samples) < 12 or now - self._corner_samples[0][0] < 2.0:
             return
+        samples = np.stack([points for _, points in self._corner_samples])
+        median = np.median(samples, axis=0)
+        stable = np.max(np.abs(samples - median), axis=(1, 2)) < 8
+        if stable.sum() < max(12, 0.8 * len(samples)) or not stable[-1]:
+            return
+        corners = np.median(samples[stable], axis=0)
+        if self._marker_inset:
+            unit = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32)
+            marker = self._marker_inset + unit * (1 - 2 * self._marker_inset)
+            transform = cv2.getPerspectiveTransform(marker, corners)
+            corners = cv2.perspectiveTransform(unit[None], transform)[0]
         self._calibrate_until = 0.0
-        self.calibration = Calibration(corners=corners, camera_size=(w, h))
-        if self.calibration_path:
-            self.calibration.save(self.calibration_path)
-        self.tracker.reset()
+        self.apply_calibration(Calibration(corners=corners, camera_size=(w, h)))
         self.transport.send(make_calibrate_ack(True))
-        log.info("calibrated from the colour screen (%dx%d)", w, h)
+        log.info("calibrated from the projected pattern (%dx%d)", w, h)
+
+    def apply_calibration(self, calibration: Calibration) -> None:
+        self.calibration = calibration
+        self.tracker.reset()
+        if self.calibration_path:
+            try:
+                calibration.save(self.calibration_path)
+            except OSError:
+                log.exception("Calibration applied but could not be saved to %s", self.calibration_path)
 
     def step(self) -> Optional[StepResult]:
         """Process one camera frame. Returns None if the camera gave no frame."""
         self._handle_messages()
         frame = self.source.read()
+        self.camera_frame = frame
         if frame is None:
             if self._calibrate_until and time.monotonic() > self._calibrate_until:
                 self._calibrate_until = 0.0
@@ -168,6 +213,11 @@ class VisionPipeline:
             started = time.monotonic()
             out = self.step()
             count += 1
+            if self._heartbeat_seen and \
+                    time.monotonic() - self._last_contact > self.heartbeat_timeout:
+                log.warning("no heartbeat from Godot for %.0f s; exiting",
+                            self.heartbeat_timeout)
+                break
             if on_step is not None and on_step(out) is False:
                 break
             if out is None:
@@ -182,9 +232,11 @@ def render_debug(screen: Optional[np.ndarray], shadow: Optional[np.ndarray],
     """Calibrated image dimmed, shadow tinted red, target outline in green."""
     if screen is None:
         return None
-    vis = (screen.astype(np.float32) * 0.6).astype(np.uint8)
+    vis = cv2.convertScaleAbs(screen, alpha=0.6)
     if shadow is not None:
-        vis[shadow] = (0.5 * vis[shadow] + 0.5 * np.array([0, 0, 255])).astype(np.uint8)
+        tinted = cv2.convertScaleAbs(vis, alpha=0.5)
+        cv2.add(tinted, (0, 0, 128, 0), dst=tinted)
+        cv2.copyTo(tinted, shadow.astype(np.uint8), vis)
     if target is not None:
         contours, _ = cv2.findContours(target.astype(np.uint8), cv2.RETR_EXTERNAL,
                                        cv2.CHAIN_APPROX_SIMPLE)
