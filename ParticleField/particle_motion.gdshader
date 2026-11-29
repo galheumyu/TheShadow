@@ -1,3 +1,5 @@
+// 运动着色器：处理生成、速度和位置；颜色渐变在 particle_dust 中完成。
+// Motion shader: handles birth, velocity, and position; particle_dust handles hue transitions.
 shader_type particles;
 
 // Priority: early-algorithm isocontour lock (strong fa, slow fv) for a compass-round hole.
@@ -38,11 +40,15 @@ float next_rand(inout uint seed) {
 // Keep color timing tied to particle identity, independent of position and TIME.
 // INDEX also stays fixed after respawn, preventing periodic color jumps.
 // Preserve the size in CUSTOM.x and store the stable offset in CUSTOM.y.
+// 用粒子 INDEX 生成固定伪随机偏移，重生后仍保持同一颜色变化节奏。
+// Generate a stable pseudorandom offset from INDEX, preserving transition timing after respawn.
 float stable_color_offset(uint particle_index) {
 	uint seed = particle_index * 747796405u + 2891336453u;
 	return next_rand(seed);
 }
 
+// 读取黑白遮罩：低值为空洞，高值为允许粒子存在的墙面。
+// Sample the mask: low values mark the hole and high values mark the solid wall.
 float mask_at(vec2 uv) {
 	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
 		return 0.0;
@@ -50,10 +56,14 @@ float mask_at(vec2 uv) {
 	return texture(hole_mask, uv).r;
 }
 
+// 把墙面局部坐标映射到 0 到 1 的纹理坐标。
+// Map wall-local positions to texture coordinates between zero and one.
 vec2 world_to_uv(vec2 pos) {
 	return pos / wall_half_extents * 0.5 + vec2(0.5);
 }
 
+// 用相邻纹理采样估算遮罩梯度，确定边界法线和切线方向。
+// Estimate the mask gradient from adjacent samples to derive boundary normals and tangents.
 vec2 mask_gradient(vec2 uv) {
 	ivec2 sz = textureSize(hole_mask, 0);
 	vec2 texel = 1.0 / max(vec2(sz), vec2(1.0));
@@ -69,6 +79,8 @@ float stream_psi(vec2 p, float t, float s) {
 	return a + b + c;
 }
 
+// 旋涡流场提供墙面中的自然运动；边界附近会降低该流场的影响。
+// Curl flow adds natural wall motion; its influence is reduced near the hole boundary.
 vec2 curl_flow(vec2 p, float t) {
 	// Multi-scale curl: broad mixing (large s) + gentle detail — fewer sharp filaments.
 	float e = 0.1;
@@ -85,6 +97,8 @@ vec2 curl_flow(vec2 p, float t) {
 	return vec2(ddy, -ddx) * turb_strength;
 }
 
+// 尝试在空洞外生成粒子，并初始化随机速度和尺寸。
+// Try spawning outside the hole and initialize random velocity and size.
 void make_birth(
 	uint seed_in,
 	out vec3 out_pos,
@@ -117,6 +131,8 @@ void make_birth(
 	out_color = vec4(particle_tint, 1.0);
 }
 
+// 粒子首次生成：CUSTOM.x 存尺寸，CUSTOM.y 存供绘制 Shader 使用的偏移。
+// At birth, CUSTOM.x stores size and CUSTOM.y stores the offset used by the draw shader.
 void start() {
 	vec3 pos;
 	vec3 vel;
@@ -135,6 +151,8 @@ void start() {
 	COLOR = col;
 }
 
+// 每个模拟步更新粒子；重生重新初始化，其余时间按流场和边界约束运动。
+// Each simulation step respawns or moves particles using flow and boundary constraints.
 void process() {
 	if (RESTART) {
 		vec3 pos;
@@ -168,6 +186,8 @@ void process() {
 		float W = smoothstep(grad_weight_start, grad_weight_end, g);
 
 		// Hard isolation: curl only in the solid wall body, never on/inside the rim.
+		// 空洞附近减少旋涡影响，优先保持轮廓清晰。
+		// Reduce curl near the hole to prioritize a clear silhouette.
 		float far_field = smoothstep(0.62, 0.88, m);
 
 		vec2 flow = curl_flow(pos.xy, TIME * turb_time_scale);
@@ -175,12 +195,16 @@ void process() {
 		vel = mix(vel, flow, blend * far_field);
 
 		// --- Early algorithm boundary lock (shape first) ---
+		// 边界梯度产生向外的力，避免粒子侵入空洞。
+		// The boundary gradient supplies outward forces to keep particles out of the hole.
 		vec2 fa = n * fa_strength * W;
 		if (m < hole_keep_threshold) {
 			fa += n * hole_push_strength * (hole_keep_threshold - m);
 		}
 
 		// Slow tangential — particles sit on the isocontour and crawl, not race.
+		// 沿边界切线缓慢运动，保持轮廓周围的流动。
+		// Move slowly along the boundary tangent to maintain motion around the contour.
 		vec2 v_target = t * tangent_speed;
 		vec2 fv = (v_target - vel) * fv_strength * W;
 		vel += (fa + fv) * DELTA;
@@ -206,6 +230,8 @@ void process() {
 		vec2 grad2 = mask_gradient(uv2);
 		float g2 = length(grad2);
 		vec2 n2 = g2 > 1e-4 ? grad2 / g2 : (length(pos.xy) > 1e-4 ? normalize(pos.xy) : vec2(1.0, 0.0));
+		// 运动后再次检查；进入空洞就向外投影，并消除向内速度。
+		// After movement, project intruding particles outward and remove inward velocity.
 		if (m2 < hole_keep_threshold) {
 			pos.xy += n2 * (hole_keep_threshold - m2) * hole_project_strength;
 			float into2 = min(dot(vel, n2), 0.0);

@@ -1,9 +1,13 @@
 extends Node3D
 
+# 游戏状态机管理开始、进行、成功、失败和完成，与手间距计算相互独立。
+# The state machine manages round flow independently of hand-distance measurement.
 enum GameState { INTRO, PLAYING, ROUND_SUCCESS, ROUND_FAILED, COMPLETE }
 
 const SHAPES := ["CIRCLE", "TRIANGLE", "SQUARE"]
 const ROUND_DURATION := 25.0
+# 空格模拟匹配：按住 2 秒完成；成功后停顿 1.5 秒进入下一形状。
+# SPACE simulates matching: hold for 2 seconds, then wait 1.5 seconds for the next shape.
 const MATCH_HOLD_DURATION := 2.0
 const SUCCESS_PAUSE := 1.5
 const MASK_SIZE := 256
@@ -14,6 +18,8 @@ const WALL_ASPECT_RATIO := 12.0 / 7.0
 @export var image_mask_rounds: Array[Texture2D] = []
 
 @onready var _field: ParticleField = $ParticleField
+# 读取场景里的距离接收节点；主场景只需一个接收器。
+# Reference the distance receiver in the scene; only one receiver is needed.
 @onready var _hand_receiver = $HandDistanceReceiver
 
 # 开启：用双手距离控制颜色；关闭：恢复原来的匹配进度颜色。
@@ -41,6 +47,8 @@ func _ready() -> void:
 	_update_hud()
 
 
+# 游戏主循环更新关卡；启用手部颜色时，每帧同步最新靠近程度。
+# The main loop updates rounds and forwards the latest proximity when hand color is enabled.
 func _process(delta: float) -> void:
 	if use_hand_color:
 		_update_particle_color(0.0)
@@ -69,6 +77,8 @@ func _process(delta: float) -> void:
 	_update_hud()
 
 
+# 键盘仅模拟形状匹配，不是真正的影子形状识别；先 Enter 开始再按住空格。
+# Keyboard input simulates matching, not shadow recognition; press Enter, then hold SPACE.
 func _unhandled_input(event: InputEvent) -> void:
 	if event is not InputEventKey:
 		return
@@ -123,6 +133,8 @@ func _finish_round(success: bool) -> void:
 		_update_particle_color(0.0)
 
 
+# 切换中央空洞的遮罩；颜色控制不会改变该形状选择逻辑。
+# Switch the central hole mask; color control does not change shape selection.
 func _apply_target_shape() -> void:
 	if _shape_index < SHAPES.size():
 		_field.set_hole_mask(_create_hole_mask(SHAPES[_shape_index]))
@@ -156,6 +168,8 @@ func _round_name(index: int) -> String:
 	return mask_name.replace("_", " ").to_upper()
 
 
+# 生成黑色形状、白色背景的图像，供粒子运动和绘制着色器共同使用。
+# Generate a black shape on a white background for both motion and drawing shaders.
 func _create_hole_mask(shape_name: String) -> Texture2D:
 	var image := Image.create(MASK_SIZE, MASK_SIZE, false, Image.FORMAT_RGBA8)
 	for pixel_y in range(MASK_SIZE):
@@ -268,8 +282,12 @@ func _update_hud() -> void:
 			_prompt_label.text = "Press ENTER to play again"
 			_timer_label.text = ""
 
+# 整合接口：手部模式用 proximity；关闭后回到原来的匹配进度。
+# Integration bridge: use proximity in hand mode, otherwise use the original match progress.
 func _update_particle_color(match_score: float) -> void:
 	if use_hand_color:
+		# set_match_score 是沿用的接口名，这里传的是靠近程度，不是形状识别得分。
+		# set_match_score is a reused name; here its input is proximity, not a shape-recognition score.
 		_field.set_match_score(_hand_receiver.proximity)
 	else:
 		_field.set_match_score(match_score)

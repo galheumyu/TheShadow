@@ -9,6 +9,17 @@ This module is self-contained. The original `shadow` folder is not needed.
 
 For a camera-free connection test, run `start_simulation.bat` instead. The simulation intentionally cycles distance continuously; its colors will keep changing. Stop it with Ctrl+C. Do not run simulation and camera senders together. Run only one Godot receiver on port 4242.
 
+## RealSense D435i
+
+Complete the Python setup above first. From PowerShell in `HandTracking`, install the optional RealSense package once, close RealSense Viewer, and launch the tracker:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install pyrealsense2
+.\start_camera.bat --realsense
+```
+
+The preview shows palm-to-palm distance in meters. Show both palms to the camera. Use **N** and **F** to set the near and far color endpoints for this run. Use `tracker\check_realsense.py --preview` with the same Python to check the camera separately.
+
 If the wrong camera opens, run from PowerShell:
 
 ```powershell

@@ -7,7 +7,7 @@
 
 [sub_resource type="Environment" id="Environment_wall"]
 background_mode = 1
-background_color = Color(0.21950102, 0.21950102, 0.21950102, 1)
+background_color = Color(0.34034002, 0.34033903, 0.34033927, 1)
 ambient_light_source = 1
 ambient_light_color = Color(1, 1, 1, 1)
 ambient_light_energy = 0.0
