@@ -8,16 +8,28 @@ class_name ParticleField
 		if is_node_ready():
 			_apply_shared_uniforms()
 
+## Soft sources are binarized so the edge is one hard contour (no gray band / fake layers).
 @export var hole_mask: Texture2D:
 	set(value):
-		hole_mask = value
+		hole_mask = _harden_mask(value)
 		if is_node_ready():
 			_apply_shared_uniforms()
+			# Rim/wall must re-birth on the new silhouette — otherwise the old circle rim stays.
+			_restart_particles()
+
+## Shadow detected by the vision process; wall particles gather on its outline.
+var shadow_mask: Texture2D:
+	set(value):
+		shadow_mask = value
+		if is_node_ready():
+			_apply_shadow_mask()
 
 @onready var particles: GPUParticles3D = $GPUParticles3D
 
 var _process_material: ShaderMaterial
 var _draw_material: ShaderMaterial
+
+const HARDEN_THRESHOLD := 0.5
 
 ## Lower saturation produces softer colors instead of vivid neon hues.
 @export_range(0.0, 1.0) var color_saturation: float = 0.5
@@ -29,12 +41,14 @@ var _color_target: float = 0.0
 var _color_progress: float = 0.0
 
 
-
 func _ready() -> void:
 	_process_material = particles.process_material as ShaderMaterial
 	_draw_material = particles.material_override as ShaderMaterial
+	if hole_mask != null:
+		hole_mask = _harden_mask(hole_mask)
 	particles.emitting = true
 	_apply_shared_uniforms()
+	_apply_shadow_mask()
 	set_match_score(0.0)
 	_update_visibility_aabb()
 
@@ -57,6 +71,33 @@ func set_hole_mask(texture: Texture2D) -> void:
 	hole_mask = texture
 
 
+func set_shadow_mask(texture: Texture2D) -> void:
+	shadow_mask = texture
+
+
+func _harden_mask(texture: Texture2D) -> Texture2D:
+	if texture == null:
+		return null
+	var image := texture.get_image()
+	if image == null:
+		return texture
+	if image.is_compressed():
+		image = image.duplicate()
+		image.decompress()
+	else:
+		image = image.duplicate()
+	for y in range(image.get_height()):
+		for x in range(image.get_width()):
+			var v := 1.0 if image.get_pixel(x, y).r >= HARDEN_THRESHOLD else 0.0
+			image.set_pixel(x, y, Color(v, v, v, 1.0))
+	return ImageTexture.create_from_image(image)
+
+
+func _apply_shadow_mask() -> void:
+	if _process_material:
+		_process_material.set_shader_parameter("shadow_mask", shadow_mask)
+
+
 func _apply_shared_uniforms() -> void:
 	if _process_material:
 		_process_material.set_shader_parameter("wall_half_extents", wall_half_extents)
@@ -67,6 +108,13 @@ func _apply_shared_uniforms() -> void:
 		if hole_mask:
 			_draw_material.set_shader_parameter("hole_mask", hole_mask)
 	_update_visibility_aabb()
+
+
+func _restart_particles() -> void:
+	if particles == null:
+		return
+	particles.restart()
+	particles.emitting = true
 
 
 func _update_visibility_aabb() -> void:

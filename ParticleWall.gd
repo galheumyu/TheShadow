@@ -14,6 +14,7 @@ const WALL_ASPECT_RATIO := 12.0 / 7.0
 @export var image_mask_rounds: Array[Texture2D] = []
 
 @onready var _field: ParticleField = $ParticleField
+@onready var _link: VisionLink = $VisionLink
 @onready var _hand_receiver = $HandDistanceReceiver
 
 # 开启：用双手距离控制颜色；关闭：恢复原来的匹配进度颜色。
@@ -25,6 +26,10 @@ var _time_remaining := ROUND_DURATION
 var _match_elapsed := 0.0
 var _transition_elapsed := 0.0
 var _match_held := false
+var _space_held := false
+var _last_shadow: Texture2D
+var _status_text := ""
+var _status_until := 0
 var _valid_image_masks: Array[Texture2D] = []
 
 var _header_label: Label
@@ -32,9 +37,12 @@ var _timer_label: Label
 var _message_label: Label
 var _progress_bar: ProgressBar
 var _prompt_label: Label
+var _score_label: Label
+var _calib_rect: ColorRect
 
 
 func _ready() -> void:
+	_link.calibration_finished.connect(_on_calibration_finished)
 	_collect_image_masks()
 	_build_hud()
 	_apply_target_shape()
@@ -42,10 +50,12 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	_update_shadow_mask()
 	if use_hand_color:
 		_update_particle_color(0.0)
 	if _state == GameState.PLAYING:
 		_time_remaining = maxf(_time_remaining - delta, 0.0)
+		_match_held = _link.matched or _space_held
 		if _match_held:
 			_match_elapsed += delta
 			_update_particle_color(_match_elapsed / MATCH_HOLD_DURATION)
@@ -74,10 +84,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 
 	if event.keycode == KEY_SPACE:
-		if event.pressed and not event.echo and _state == GameState.PLAYING:
-			_match_held = true
-		elif not event.pressed:
-			_match_held = false
+		if event.echo:
+			return      # holding the key repeats it; only the press and the release matter
+		_space_held = event.pressed and _state == GameState.PLAYING
 		return
 
 	if not event.pressed or event.echo:
@@ -94,6 +103,51 @@ func _unhandled_input(event: InputEvent) -> void:
 					_start_game()
 		KEY_R:
 			_start_game()
+		KEY_C:
+			_toggle_calibration_screen()
+
+
+func _update_shadow_mask() -> void:
+	# Hand the newest shadow to the wall. Dropped when vision reports no valid frame,
+	# otherwise the last outline would stay on the wall forever.
+	var shadow: Texture2D = _link.shadow_texture if _link.valid else null
+	if shadow == _last_shadow:
+		return
+	_last_shadow = shadow
+	_field.set_shadow_mask(shadow)
+
+
+func _toggle_calibration_screen() -> void:
+	# Solid green screen for the vision calibration: a saturated color is easy to
+	# separate from a white wall, whatever the room light is.
+	if _calib_rect == null:
+		var layer := CanvasLayer.new()
+		layer.layer = 20
+		add_child(layer)
+		_calib_rect = ColorRect.new()
+		_calib_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_calib_rect.color = Color(0.0, 1.0, 0.0)
+		_calib_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		layer.add_child(_calib_rect)
+	_calib_rect.visible = not _calib_rect.visible
+	if _calib_rect.visible:
+		_link.request_calibration()
+
+
+func _on_calibration_finished(ok: bool, error: String) -> void:
+	# The green screen always goes away, so pressing C again is always a fresh attempt.
+	if _calib_rect != null:
+		_calib_rect.visible = false
+	if ok:
+		_set_status("Calibrated")
+	else:
+		_set_status("Calibration failed: %s" % error)
+		push_warning("vision: calibration failed (%s)" % error)
+
+
+func _set_status(text: String) -> void:
+	_status_text = text
+	_status_until = Time.get_ticks_msec() + 3000
 
 
 func _start_game() -> void:
@@ -124,10 +178,14 @@ func _finish_round(success: bool) -> void:
 
 
 func _apply_target_shape() -> void:
+	var mask: Texture2D
 	if _shape_index < SHAPES.size():
-		_field.set_hole_mask(_create_hole_mask(SHAPES[_shape_index]))
+		mask = _create_hole_mask(SHAPES[_shape_index])
 	else:
-		_field.set_hole_mask(_valid_image_masks[_shape_index - SHAPES.size()])
+		mask = _valid_image_masks[_shape_index - SHAPES.size()]
+	_field.set_hole_mask(mask)
+	# Vision uses the same hardened mask the particles see.
+	_link.set_target(_field.hole_mask if _field.hole_mask else mask, _shape_index)
 
 
 func _collect_image_masks() -> void:
@@ -226,6 +284,13 @@ func _build_hud() -> void:
 	_progress_bar.modulate = Color(1.0, 0.82, 0.35, 1.0)
 	root.add_child(_progress_bar)
 
+	_score_label = Label.new()
+	_score_label.position = Vector2(24, 18)
+	_score_label.add_theme_font_size_override("font_size", 20)
+	_score_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.6))
+	_score_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.9))
+	root.add_child(_score_label)
+
 	_prompt_label = _make_label(root, Control.PRESET_BOTTOM_WIDE, -70.0, -20.0, 18)
 	_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_prompt_label.add_theme_color_override("font_color", Color(0.78, 0.86, 1.0))
@@ -252,16 +317,17 @@ func _update_hud() -> void:
 		_round_name(_shape_index),
 	]
 	_timer_label.text = "TIME  %02d" % ceili(_time_remaining)
+	_score_label.text = ("SIMILARITY  %.2f" % _link.iou) if _link.valid else "SIMILARITY  --"
 	_progress_bar.value = minf(_match_elapsed, MATCH_HOLD_DURATION)
 
 	match _state:
 		GameState.INTRO:
 			_message_label.text = "Match your shadow to the glowing shape"
-			_prompt_label.text = "Press ENTER to begin  |  Prototype: hold SPACE to simulate a match"
+			_prompt_label.text = "Press ENTER to begin  |  SPACE = simulate  |  C = recalibrate"
 			_timer_label.text = ""
 		GameState.PLAYING:
 			_message_label.text = "Hold your shadow in the shape" if _match_held else "Move your shadow into the shape"
-			_prompt_label.text = "Hold SPACE to simulate a shadow match  |  R restart"
+			_prompt_label.text = "Move your shadow into the shape  |  SPACE = simulate  |  R restart"
 		GameState.ROUND_SUCCESS:
 			_message_label.text = "Shape matched!"
 			_prompt_label.text = "Next shape..."
@@ -275,8 +341,12 @@ func _update_hud() -> void:
 			_prompt_label.text = "Press ENTER to play again"
 			_timer_label.text = ""
 
+	if Time.get_ticks_msec() < _status_until:
+		_prompt_label.text = _status_text
+
+
 func _update_particle_color(match_score: float) -> void:
-	if use_hand_color:
+	if use_hand_color and _hand_receiver != null:
 		_field.set_match_score(_hand_receiver.proximity)
 	else:
 		_field.set_match_score(match_score)
