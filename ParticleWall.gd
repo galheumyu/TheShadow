@@ -3,7 +3,7 @@ extends Node3D
 enum GameState { INTRO, PLAYING, ROUND_SUCCESS, ROUND_FAILED, COMPLETE }
 
 const SHAPES := ["CIRCLE", "TRIANGLE", "SQUARE", "MOON"]
-const ROUND_DURATION := 25.0
+const ROUND_DURATION := 35.0
 const MATCH_HOLD_DURATION := 2.0
 const SUCCESS_PAUSE := 1.5
 const MASK_SIZE := 256
@@ -15,11 +15,7 @@ const WALL_ASPECT_RATIO := 12.0 / 7.0
 
 @onready var _field: ParticleField = $ParticleField
 @onready var _link: VisionLink = $VisionLink
-@onready var _hand_receiver = $HandDistanceReceiver
-
-# 开启：用双手距离控制颜色；关闭：恢复原来的匹配进度颜色。
-# Enable: Use the distance between your hands to control the color; Disable: Restore the original color used for the matching progress.
-@export var use_hand_color: bool = true
+@onready var _hand_receiver: HandDistanceReceiver = $HandDistanceReceiver
 var _state: GameState = GameState.INTRO
 var _shape_index := 0
 var _time_remaining := ROUND_DURATION
@@ -51,19 +47,15 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_update_shadow_mask()
-	if use_hand_color:
-		_update_particle_color(0.0)
 	if _state == GameState.PLAYING:
 		_time_remaining = maxf(_time_remaining - delta, 0.0)
 		_match_held = _link.matched or _space_held
 		if _match_held:
 			_match_elapsed += delta
-			_update_particle_color(_match_elapsed / MATCH_HOLD_DURATION)
 			if _match_elapsed >= MATCH_HOLD_DURATION:
 				_finish_round(true)
 		else:
 			_match_elapsed = 0.0
-			_update_particle_color(0.0)
 
 		if _state == GameState.PLAYING and _time_remaining <= 0.0:
 			_finish_round(false)
@@ -76,6 +68,7 @@ func _process(delta: float) -> void:
 				_shape_index += 1
 				_start_round()
 
+	_update_particle_feedback()
 	_update_hud()
 
 
@@ -161,7 +154,6 @@ func _start_round() -> void:
 	_match_elapsed = 0.0
 	_transition_elapsed = 0.0
 	_match_held = false
-	_update_particle_color(0.0)
 	_apply_target_shape()
 
 
@@ -170,11 +162,9 @@ func _finish_round(success: bool) -> void:
 	_transition_elapsed = 0.0
 	if success:
 		_state = GameState.ROUND_SUCCESS
-		_update_particle_color(1.0)
 	else:
 		_state = GameState.ROUND_FAILED
 		_match_elapsed = 0.0
-		_update_particle_color(0.0)
 
 
 func _apply_target_shape() -> void:
@@ -345,8 +335,8 @@ func _update_hud() -> void:
 		_prompt_label.text = _status_text
 
 
-func _update_particle_color(match_score: float) -> void:
-	if use_hand_color and _hand_receiver != null:
-		_field.set_match_score(_hand_receiver.proximity)
-	else:
-		_field.set_match_score(match_score)
+func _update_particle_feedback() -> void:
+	var distance_proximity := _hand_receiver.proximity if _hand_receiver.valid else 0.0
+	var match_score := _link.iou if _link.valid else 0.0
+	var hold_progress := clampf(_match_elapsed / MATCH_HOLD_DURATION, 0.0, 1.0)
+	_field.set_feedback(distance_proximity, maxf(match_score, hold_progress))
