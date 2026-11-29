@@ -1,31 +1,46 @@
-// 运动着色器：处理生成、速度和位置；颜色渐变在 particle_dust 中完成。
-// Motion shader: handles birth, velocity, and position; particle_dust handles hue transitions.
 shader_type particles;
 
-// Priority: early-algorithm isocontour lock (strong fa, slow fv) for a compass-round hole.
-// Secondary: far-field multi-octave curl (div≈0) for gentler density — never near the rim.
-// match_score is color-only via particle_tint.
+// Single stable rim (return-only when lost — no per-frame binary snap flash).
+// Wall: curl in body; near-edge wall draw-hidden; shadow stir only deep wall (no fly-to-hole).
+// Soft masks are binarized in GDScript. match_score is color-only.
 
-uniform sampler2D hole_mask : filter_linear, repeat_disable;
+uniform sampler2D hole_mask : filter_nearest, repeat_disable;
+uniform sampler2D shadow_mask : filter_linear, repeat_disable, hint_default_transparent;
+// Light stir of outer wall only.
+uniform float shadow_pull_strength : hint_range(0.0, 80.0) = 4.0;
+uniform float shadow_band : hint_range(0.005, 0.1) = 0.03;
+uniform float shadow_guard_lo : hint_range(0.0, 1.0) = 0.85;
+uniform float shadow_guard_hi : hint_range(0.0, 1.0) = 0.98;
 uniform vec2 wall_half_extents = vec2(6.0, 3.5);
 uniform vec3 particle_tint = vec3(0.35, 0.65, 1.0);
 
 uniform float base_speed_min : hint_range(0.0, 2.0) = 0.12;
 uniform float base_speed_max : hint_range(0.0, 2.0) = 0.35;
-uniform float turb_strength : hint_range(0.0, 5.0) = 0.42;
+uniform float turb_strength : hint_range(0.0, 5.0) = 0.32;
 uniform float turb_scale : hint_range(0.1, 8.0) = 1.35;
 uniform float turb_time_scale : hint_range(0.0, 2.0) = 0.2;
-uniform float flow_blend : hint_range(0.0, 10.0) = 1.2;
+uniform float flow_blend : hint_range(0.0, 10.0) = 1.0;
 
-// Early-style radial lock + slow tangential.
-uniform float fa_strength : hint_range(0.0, 20.0) = 6.0;
-uniform float fv_strength : hint_range(0.0, 20.0) = 1.0;
-uniform float tangent_speed : hint_range(0.0, 5.0) = 0.28;
-uniform float hole_push_strength : hint_range(0.0, 30.0) = 10.0;
+uniform float hole_push_strength : hint_range(0.0, 30.0) = 16.0;
 uniform float hole_keep_threshold : hint_range(0.0, 1.0) = 0.55;
-uniform float hole_project_strength : hint_range(0.0, 4.0) = 1.05;
-uniform float grad_weight_start : hint_range(0.0, 20.0) = 0.6;
-uniform float grad_weight_end : hint_range(0.0, 40.0) = 5.5;
+uniform float hole_project_strength : hint_range(0.0, 4.0) = 1.6;
+// Kept for compatibility; force pile-up disabled (0). Edge wall is draw-hidden instead.
+uniform float wall_edge_clearance : hint_range(0.0, 40.0) = 0.0;
+uniform float wall_edge_start : hint_range(0.0, 20.0) = 0.6;
+uniform float wall_edge_end : hint_range(0.0, 40.0) = 5.0;
+
+uniform float rim_birth_chance : hint_range(0.0, 1.0) = 0.35;
+uniform float rim_project : hint_range(0.0, 4.0) = 0.9;
+uniform float rim_spring : hint_range(0.0, 40.0) = 2.0;
+uniform float rim_fv_strength : hint_range(0.0, 20.0) = 1.2;
+uniform float rim_tangent_speed : hint_range(0.0, 2.0) = 0.018;
+uniform float rim_damping : hint_range(0.0, 8.0) = 3.5;
+uniform float rim_snap_step : hint_range(0.0, 0.5) = 0.06;
+// Birth-only slight wall bias. Process uses keep_rim_on_edge instead of per-frame snap.
+uniform float rim_wall_bias : hint_range(0.0, 0.3) = 0.02;
+// Step size when rim is lost into hole or deep wall (no full snap_to_edge = no flash).
+uniform float rim_return_step : hint_range(0.0, 0.3) = 0.05;
+
 uniform float damping : hint_range(0.0, 5.0) = 0.3;
 uniform float max_speed : hint_range(0.1, 5.0) = 0.85;
 uniform float scale_min : hint_range(0.05, 2.0) = 0.4;
@@ -39,37 +54,101 @@ float next_rand(inout uint seed) {
 // Pass INDEX explicitly from start/process; do not access stage built-ins here.
 // Keep color timing tied to particle identity, independent of position and TIME.
 // INDEX also stays fixed after respawn, preventing periodic color jumps.
-// Preserve the size in CUSTOM.x and store the stable offset in CUSTOM.y.
-// 用粒子 INDEX 生成固定伪随机偏移，重生后仍保持同一颜色变化节奏。
-// Generate a stable pseudorandom offset from INDEX, preserving transition timing after respawn.
+// Preserve scale in CUSTOM.x; stable color patch lives in CUSTOM.w (rim role uses CUSTOM.y).
 float stable_color_offset(uint particle_index) {
 	uint seed = particle_index * 747796405u + 2891336453u;
 	return next_rand(seed);
 }
 
-// 读取黑白遮罩：低值为空洞，高值为允许粒子存在的墙面。
-// Sample the mask: low values mark the hole and high values mark the solid wall.
 float mask_at(vec2 uv) {
 	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
 		return 0.0;
 	}
-	return texture(hole_mask, uv).r;
+	// Hard sample (mask should already be binary from GDScript).
+	return step(hole_keep_threshold, texture(hole_mask, uv).r);
 }
 
-// 把墙面局部坐标映射到 0 到 1 的纹理坐标。
-// Map wall-local positions to texture coordinates between zero and one.
 vec2 world_to_uv(vec2 pos) {
 	return pos / wall_half_extents * 0.5 + vec2(0.5);
 }
 
-// 用相邻纹理采样估算遮罩梯度，确定边界法线和切线方向。
-// Estimate the mask gradient from adjacent samples to derive boundary normals and tangents.
+float shadow_at(vec2 uv) {
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+		return 0.0;
+	}
+	return texture(shadow_mask, vec2(uv.x, 1.0 - uv.y)).a;
+}
+
 vec2 mask_gradient(vec2 uv) {
 	ivec2 sz = textureSize(hole_mask, 0);
 	vec2 texel = 1.0 / max(vec2(sz), vec2(1.0));
 	float dx = mask_at(uv + vec2(texel.x, 0.0)) - mask_at(uv - vec2(texel.x, 0.0));
 	float dy = mask_at(uv + vec2(0.0, texel.y)) - mask_at(uv - vec2(0.0, texel.y));
 	return vec2(dx, dy) / (2.0 * texel);
+}
+
+// apply_bias: 1 at birth only. Per-frame bias + spring was the fast radial flash.
+vec2 snap_to_edge(vec2 pos, float apply_bias) {
+	vec2 uv = world_to_uv(pos);
+	float m = mask_at(uv);
+	vec2 grad = mask_gradient(uv);
+	float g = length(grad);
+	vec2 n = g > 1e-4 ? grad / g : (length(pos) > 1e-4 ? normalize(pos) : vec2(1.0, 0.0));
+	vec2 t = vec2(-n.y, n.x);
+	vec2 g1 = mask_gradient(world_to_uv(pos + t * 0.07));
+	vec2 g2 = mask_gradient(world_to_uv(pos - t * 0.07));
+	float l1 = length(g1);
+	float l2 = length(g2);
+	vec2 n1 = l1 > 1e-4 ? g1 / l1 : n;
+	vec2 n2 = l2 > 1e-4 ? g2 / l2 : n;
+	float corner = 1.0 - clamp(dot(n1, n2), 0.0, 1.0);
+	float step_len = clamp((hole_keep_threshold - m) * rim_project * 0.35, -rim_snap_step, rim_snap_step);
+	step_len *= mix(1.0, 0.22, corner);
+	pos += n * step_len;
+	if (apply_bias > 0.5) {
+		pos += n * rim_wall_bias * mix(1.0, 0.35, corner);
+	}
+	return pos;
+}
+
+// True when neighborhood contains both hole and wall (particle sits on the silhouette).
+float on_hole_edge(vec2 uv) {
+	ivec2 sz = textureSize(hole_mask, 0);
+	vec2 texel = 1.0 / max(vec2(sz), vec2(1.0));
+	float mn = 1.0;
+	float mx = 0.0;
+	for (int oy = -1; oy <= 1; oy++) {
+		for (int ox = -1; ox <= 1; ox++) {
+			float v = mask_at(uv + vec2(float(ox), float(oy)) * texel);
+			mn = min(mn, v);
+			mx = max(mx, v);
+		}
+	}
+	return (1.0 - step(0.5, mn)) * step(0.5, mx);
+}
+
+// Re-seat rim only when lost — avoids per-frame binary snap flash.
+vec2 keep_rim_on_edge(vec2 pos) {
+	for (int i = 0; i < 4; i++) {
+		vec2 uv = world_to_uv(pos);
+		float m = mask_at(uv);
+		float on_edge = on_hole_edge(uv);
+		if (on_edge > 0.5 && m >= hole_keep_threshold) {
+			break;
+		}
+		vec2 radial = length(pos) > 1e-4 ? normalize(pos) : vec2(1.0, 0.0);
+		vec2 grad = mask_gradient(uv);
+		float g = length(grad);
+		vec2 n = g > 1e-4 ? grad / g : radial;
+		if (m < hole_keep_threshold) {
+			// Inside hole → step out onto the wall side of the edge.
+			pos += n * rim_return_step;
+		} else {
+			// Deep wall → toward hole (-n when gradient exists, else -radial).
+			pos -= n * rim_return_step;
+		}
+	}
+	return pos;
 }
 
 float stream_psi(vec2 p, float t, float s) {
@@ -79,10 +158,7 @@ float stream_psi(vec2 p, float t, float s) {
 	return a + b + c;
 }
 
-// 旋涡流场提供墙面中的自然运动；边界附近会降低该流场的影响。
-// Curl flow adds natural wall motion; its influence is reduced near the hole boundary.
 vec2 curl_flow(vec2 p, float t) {
-	// Multi-scale curl: broad mixing (large s) + gentle detail — fewer sharp filaments.
 	float e = 0.1;
 	float s0 = turb_scale * 0.55;
 	float s1 = turb_scale;
@@ -97,51 +173,87 @@ vec2 curl_flow(vec2 p, float t) {
 	return vec2(ddy, -ddx) * turb_strength;
 }
 
-// 尝试在空洞外生成粒子，并初始化随机速度和尺寸。
-// Try spawning outside the hole and initialize random velocity and size.
 void make_birth(
 	uint seed_in,
+	uint index_in,
 	out vec3 out_pos,
 	out vec3 out_vel,
 	out float out_scale,
+	out float out_role,
+	out float out_dir,
 	out vec4 out_color
 ) {
 	uint seed = seed_in;
 	out_pos = vec3(0.0);
-	bool found = false;
-	for (int i = 0; i < 20; i++) {
-		out_pos.x = (next_rand(seed) * 2.0 - 1.0) * wall_half_extents.x;
-		out_pos.y = (next_rand(seed) * 2.0 - 1.0) * wall_half_extents.y;
-		out_pos.z = 0.0;
-		if (mask_at(world_to_uv(out_pos.xy)) > hole_keep_threshold) {
-			found = true;
-			break;
+	out_role = 0.0;
+	out_dir = 0.0;
+
+	if (next_rand(seed) < rim_birth_chance) {
+		out_role = 1.0;
+		out_dir = next_rand(seed) < 0.5 ? 1.0 : -1.0;
+		// Ray from outside → edge so triangle/square silhouettes stay sharp (not a leftover circle).
+		float ang = fract((float(index_in) + 0.5) * 0.6180339887) * TAU;
+		vec2 dir2 = vec2(cos(ang), sin(ang));
+		float rad_out = length(wall_half_extents) * 0.98;
+		vec2 p = dir2 * rad_out;
+		for (int s = 0; s < 6; s++) {
+			p = snap_to_edge(p, 0.0);
 		}
-	}
-	if (!found) {
-		float ang = next_rand(seed) * TAU;
-		float rad = min(wall_half_extents.x, wall_half_extents.y) * 0.8;
-		out_pos = vec3(cos(ang) * rad, sin(ang) * rad, 0.0);
+		p = snap_to_edge(p, 1.0);
+		vec2 g0 = mask_gradient(world_to_uv(p));
+		float glen = length(g0);
+		vec2 tt = glen > 1e-4 ? normalize(vec2(-g0.y, g0.x)) : vec2(1.0, 0.0);
+		p += tt * (fract(float(index_in) * 0.3819660112) - 0.5) * 0.08;
+		p = snap_to_edge(p, 0.0);
+		out_pos = vec3(p.x, p.y, 0.0);
+		out_vel = vec3(tt * rim_tangent_speed * out_dir, 0.0);
+	} else {
+		// Wall births only in interior wall (all neighbors wall) — leave the edge to rim.
+		bool found = false;
+		ivec2 sz = textureSize(hole_mask, 0);
+		vec2 texel = 1.0 / max(vec2(sz), vec2(1.0));
+		for (int i = 0; i < 32; i++) {
+			out_pos.x = (next_rand(seed) * 2.0 - 1.0) * wall_half_extents.x;
+			out_pos.y = (next_rand(seed) * 2.0 - 1.0) * wall_half_extents.y;
+			out_pos.z = 0.0;
+			vec2 u = world_to_uv(out_pos.xy);
+			float here = mask_at(u);
+			float ring = mask_at(u + vec2(texel.x, 0.0))
+				* mask_at(u - vec2(texel.x, 0.0))
+				* mask_at(u + vec2(0.0, texel.y))
+				* mask_at(u - vec2(0.0, texel.y));
+			if (here > 0.5 && ring > 0.5) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			float ang = next_rand(seed) * TAU;
+			float rad = min(wall_half_extents.x, wall_half_extents.y) * 0.88;
+			out_pos = vec3(cos(ang) * rad, sin(ang) * rad, 0.0);
+		}
+		float speed = mix(base_speed_min, base_speed_max, next_rand(seed));
+		float ang0 = next_rand(seed) * TAU;
+		out_vel = vec3(cos(ang0) * speed, sin(ang0) * speed, 0.0);
 	}
 
-	float speed = mix(base_speed_min, base_speed_max, next_rand(seed));
-	float ang0 = next_rand(seed) * TAU;
-	out_vel = vec3(cos(ang0) * speed, sin(ang0) * speed, 0.0);
 	out_scale = mix(scale_min, scale_max, next_rand(seed));
-	out_color = vec4(particle_tint, 1.0);
+	// Alpha carries role for the draw shader (INSTANCE_CUSTOM alone is unreliable).
+	out_color = vec4(particle_tint, out_role);
 }
 
-// 粒子首次生成：CUSTOM.x 存尺寸，CUSTOM.y 存供绘制 Shader 使用的偏移。
-// At birth, CUSTOM.x stores size and CUSTOM.y stores the offset used by the draw shader.
 void start() {
 	vec3 pos;
 	vec3 vel;
 	float sc;
+	float role;
+	float dir;
 	vec4 col;
-	make_birth(uint(INDEX) * 747796405u + RANDOM_SEED + 2891336453u, pos, vel, sc, col);
+	make_birth(uint(INDEX) * 747796405u + RANDOM_SEED + 2891336453u, uint(INDEX), pos, vel, sc, role, dir, col);
 
 	VELOCITY = vel;
-	CUSTOM = vec4(sc, stable_color_offset(uint(INDEX)), 0.0, 0.0);
+	// x=scale, y=rim role, z=rim dir, w=stable color patch (hand/match hue system).
+	CUSTOM = vec4(sc, role, dir, stable_color_offset(uint(INDEX)));
 	TRANSFORM = mat4(
 		vec4(sc, 0.0, 0.0, 0.0),
 		vec4(0.0, sc, 0.0, 0.0),
@@ -151,20 +263,21 @@ void start() {
 	COLOR = col;
 }
 
-// 每个模拟步更新粒子；重生重新初始化，其余时间按流场和边界约束运动。
-// Each simulation step respawns or moves particles using flow and boundary constraints.
 void process() {
 	if (RESTART) {
 		vec3 pos;
 		vec3 vel;
 		float sc;
+		float role;
+		float dir;
 		vec4 col;
 		make_birth(
 			uint(INDEX) * 747796405u + RANDOM_SEED + 2891336453u + uint(TIME * 1000.0),
-			pos, vel, sc, col
+			uint(INDEX),
+			pos, vel, sc, role, dir, col
 		);
 		VELOCITY = vel;
-		CUSTOM = vec4(sc, stable_color_offset(uint(INDEX)), 0.0, 0.0);
+		CUSTOM = vec4(sc, role, dir, stable_color_offset(uint(INDEX)));
 		TRANSFORM = mat4(
 			vec4(sc, 0.0, 0.0, 0.0),
 			vec4(0.0, sc, 0.0, 0.0),
@@ -174,6 +287,10 @@ void process() {
 		COLOR = col;
 	} else {
 		float sc = CUSTOM.x;
+		float role = CUSTOM.y;
+		float dir = CUSTOM.z;
+		float color_off = CUSTOM.w;
+		bool is_rim = role > 0.5;
 		vec3 pos = TRANSFORM[3].xyz;
 		vec2 vel = VELOCITY.xy;
 
@@ -183,77 +300,139 @@ void process() {
 		float g = length(grad);
 		vec2 n = g > 1e-4 ? grad / g : (length(pos.xy) > 1e-4 ? normalize(pos.xy) : vec2(1.0, 0.0));
 		vec2 t = vec2(-n.y, n.x);
-		float W = smoothstep(grad_weight_start, grad_weight_end, g);
 
-		// Hard isolation: curl only in the solid wall body, never on/inside the rim.
-		// 空洞附近减少旋涡影响，优先保持轮廓清晰。
-		// Reduce curl near the hole to prioritize a clear silhouette.
-		float far_field = smoothstep(0.62, 0.88, m);
+		if (is_rim) {
+			if (abs(dir) < 0.5) {
+				dir = 1.0;
+			}
+			// Keep a visible silhouette ring: tangent crawl + return-only when lost (no per-frame snap).
+			float on_edge = on_hole_edge(uv);
+			vec2 g1c = mask_gradient(world_to_uv(pos.xy + t * 0.07));
+			vec2 g2c = mask_gradient(world_to_uv(pos.xy - t * 0.07));
+			float l1c = length(g1c);
+			float l2c = length(g2c);
+			vec2 n1c = l1c > 1e-4 ? g1c / l1c : n;
+			vec2 n2c = l2c > 1e-4 ? g2c / l2c : n;
+			float corner = 1.0 - clamp(dot(n1c, n2c), 0.0, 1.0);
 
-		vec2 flow = curl_flow(pos.xy, TIME * turb_time_scale);
-		float blend = 1.0 - exp(-flow_blend * DELTA);
-		vel = mix(vel, flow, blend * far_field);
+			vel -= n * dot(vel, n);
+			if (m < hole_keep_threshold) {
+				vel += n * (hole_keep_threshold - m) * rim_spring * (1.0 - 0.75 * corner) * DELTA;
+			}
+			// Only crawl when seated on the edge; otherwise keep_rim_on_edge will re-seat.
+			float crawl = on_edge;
+			vel += (t * rim_tangent_speed * dir * crawl - vel) * rim_fv_strength * DELTA;
+			vel *= exp(-rim_damping * (1.0 + corner) * DELTA);
 
-		// --- Early algorithm boundary lock (shape first) ---
-		// 边界梯度产生向外的力，避免粒子侵入空洞。
-		// The boundary gradient supplies outward forces to keep particles out of the hole.
-		vec2 fa = n * fa_strength * W;
-		if (m < hole_keep_threshold) {
-			fa += n * hole_push_strength * (hole_keep_threshold - m);
+			float rim_max = max_speed * 0.12;
+			float spd = length(vel);
+			if (spd > rim_max && spd > 1e-5) {
+				vel *= rim_max / spd;
+			}
+
+			pos.xy += vel * DELTA;
+			pos.xy = keep_rim_on_edge(pos.xy);
+			// One more settle if still lost (triangle tips / large steps).
+			pos.xy = keep_rim_on_edge(pos.xy);
+			pos.z = 0.0;
+
+			vec2 uv2 = world_to_uv(pos.xy);
+			vec2 grad2 = mask_gradient(uv2);
+			float g2 = length(grad2);
+			vec2 n2 = g2 > 1e-4 ? grad2 / g2 : n;
+			vec2 t2 = vec2(-n2.y, n2.x);
+			float on2 = on_hole_edge(uv2);
+			vel = t2 * rim_tangent_speed * dir * on2;
+			vel -= n2 * dot(vel, n2);
+		} else {
+			// Wall body: curl in place. No clearance pile-up. No suck to dilated shadow ring.
+			float edge_w = smoothstep(wall_edge_start, wall_edge_end, g);
+			float in_wall = step(hole_keep_threshold, m);
+			float far_field = (1.0 - edge_w) * in_wall;
+			vec2 radial = length(pos.xy) > 1e-4 ? normalize(pos.xy) : vec2(1.0, 0.0);
+
+			// Deep interior only (neighbors wall) — blocks shadow attractor near the hole apron.
+			ivec2 sz = textureSize(hole_mask, 0);
+			vec2 texel = 1.0 / max(vec2(sz), vec2(1.0));
+			float deep = mask_at(uv)
+				* mask_at(uv + vec2(texel.x * 2.0, 0.0))
+				* mask_at(uv - vec2(texel.x * 2.0, 0.0))
+				* mask_at(uv + vec2(0.0, texel.y * 2.0))
+				* mask_at(uv - vec2(0.0, texel.y * 2.0));
+
+			vec2 flow = curl_flow(pos.xy, TIME * turb_time_scale);
+			flow -= radial * min(dot(flow, radial), 0.0);
+			float blend = 1.0 - exp(-flow_blend * DELTA);
+			vel = mix(vel, flow, blend * far_field);
+
+			if (m < hole_keep_threshold) {
+				vel += n * (hole_keep_threshold - m + 0.45) * hole_push_strength * DELTA;
+			}
+			vel += n * wall_edge_clearance * edge_w * DELTA;
+
+			vel -= n * min(dot(vel, n), 0.0);
+			vel -= radial * min(dot(vel, radial), 0.0);
+
+			// Shadow: light stir of deep outer wall only. Attracting to the 0.5 shadow isolevel
+			// around a hole-filling body was the "fly to center" look — disable near the hole.
+			float shadow_guard = smoothstep(shadow_guard_lo, shadow_guard_hi, m) * far_field * deep;
+			float s_here = shadow_at(uv);
+			vec2 s_diff = vec2(
+				shadow_at(uv + vec2(shadow_band, 0.0)) - shadow_at(uv - vec2(shadow_band, 0.0)),
+				shadow_at(uv + vec2(0.0, shadow_band)) - shadow_at(uv - vec2(0.0, shadow_band))
+			);
+			float s_mag = length(s_diff);
+			if (s_mag > 1e-4 && shadow_guard > 1e-4) {
+				// Stir along the shadow gradient, but do NOT attract onto the isolevel
+				// (drop the (0.5 - s_here) term that pulled particles onto the outline).
+				vec2 s_force = (s_diff / s_mag) * shadow_pull_strength * 0.25 * shadow_guard;
+				s_force -= n * min(dot(s_force, n), 0.0);
+				s_force -= radial * min(dot(s_force, radial), 0.0);
+				vel += s_force * DELTA;
+			}
+
+			vel *= exp(-damping * DELTA);
+
+			float spd = length(vel);
+			if (spd > max_speed && spd > 1e-5) {
+				vel *= max_speed / spd;
+			}
+
+			pos.xy += vel * DELTA;
+			pos.z = 0.0;
+
+			vec2 uv2 = world_to_uv(pos.xy);
+			float m2 = mask_at(uv2);
+			vec2 grad2 = mask_gradient(uv2);
+			float g2 = length(grad2);
+			vec2 n2 = g2 > 1e-4 ? grad2 / g2 : n;
+			if (m2 < hole_keep_threshold) {
+				pos.xy += n2 * (hole_keep_threshold - m2 + 0.35) * hole_project_strength;
+				float into2 = min(dot(vel, n2), 0.0);
+				vel -= into2 * n2;
+			}
 		}
 
-		// Slow tangential — particles sit on the isocontour and crawl, not race.
-		// 沿边界切线缓慢运动，保持轮廓周围的流动。
-		// Move slowly along the boundary tangent to maintain motion around the contour.
-		vec2 v_target = t * tangent_speed;
-		vec2 fv = (v_target - vel) * fv_strength * W;
-		vel += (fa + fv) * DELTA;
-
-		// Kill any remaining inward component near the hole.
-		float near_hole = 1.0 - far_field;
-		float into_hole = min(dot(vel, n), 0.0);
-		vel -= into_hole * n * max(near_hole, W);
-
-		vel *= exp(-damping * DELTA);
-
-		float spd = length(vel);
-		if (spd > max_speed && spd > 1e-5) {
-			vel *= max_speed / spd;
+		// Soft inward bounce — hard clamp was piling a bright rectangular "outer rim".
+		float margin = 0.2;
+		vec2 lim = wall_half_extents - vec2(margin);
+		if (abs(pos.x) > lim.x) {
+			pos.x = clamp(pos.x, -lim.x, lim.x);
+			vel.x = -vel.x * 0.35;
 		}
-
-		pos.xy += vel * DELTA;
-		pos.z = 0.0;
-
-		// Project back onto / outside the keep isocontour (compass circle).
-		vec2 uv2 = world_to_uv(pos.xy);
-		float m2 = mask_at(uv2);
-		vec2 grad2 = mask_gradient(uv2);
-		float g2 = length(grad2);
-		vec2 n2 = g2 > 1e-4 ? grad2 / g2 : (length(pos.xy) > 1e-4 ? normalize(pos.xy) : vec2(1.0, 0.0));
-		// 运动后再次检查；进入空洞就向外投影，并消除向内速度。
-		// After movement, project intruding particles outward and remove inward velocity.
-		if (m2 < hole_keep_threshold) {
-			pos.xy += n2 * (hole_keep_threshold - m2) * hole_project_strength;
-			float into2 = min(dot(vel, n2), 0.0);
-			vel -= into2 * n2;
-		}
-
-		if (abs(pos.x) > wall_half_extents.x) {
-			pos.x = clamp(pos.x, -wall_half_extents.x, wall_half_extents.x);
-			vel.x = 0.0;
-		}
-		if (abs(pos.y) > wall_half_extents.y) {
-			pos.y = clamp(pos.y, -wall_half_extents.y, wall_half_extents.y);
-			vel.y = 0.0;
+		if (abs(pos.y) > lim.y) {
+			pos.y = clamp(pos.y, -lim.y, lim.y);
+			vel.y = -vel.y * 0.35;
 		}
 
 		VELOCITY = vec3(vel, 0.0);
+		CUSTOM = vec4(sc, role, dir, color_off);
 		TRANSFORM = mat4(
 			vec4(sc, 0.0, 0.0, 0.0),
 			vec4(0.0, sc, 0.0, 0.0),
 			vec4(0.0, 0.0, sc, 0.0),
 			vec4(pos, 1.0)
 		);
-		COLOR = vec4(particle_tint, 1.0);
+		COLOR = vec4(particle_tint, role);
 	}
 }

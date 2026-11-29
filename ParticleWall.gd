@@ -1,13 +1,9 @@
 extends Node3D
 
-# 游戏状态机管理开始、进行、成功、失败和完成，与手间距计算相互独立。
-# The state machine manages round flow independently of hand-distance measurement.
 enum GameState { INTRO, PLAYING, ROUND_SUCCESS, ROUND_FAILED, COMPLETE }
 
 const SHAPES := ["CIRCLE", "TRIANGLE", "SQUARE"]
 const ROUND_DURATION := 25.0
-# 空格模拟匹配：按住 2 秒完成；成功后停顿 1.5 秒进入下一形状。
-# SPACE simulates matching: hold for 2 seconds, then wait 1.5 seconds for the next shape.
 const MATCH_HOLD_DURATION := 2.0
 const SUCCESS_PAUSE := 1.5
 const MASK_SIZE := 256
@@ -18,8 +14,7 @@ const WALL_ASPECT_RATIO := 12.0 / 7.0
 @export var image_mask_rounds: Array[Texture2D] = []
 
 @onready var _field: ParticleField = $ParticleField
-# 读取场景里的距离接收节点；主场景只需一个接收器。
-# Reference the distance receiver in the scene; only one receiver is needed.
+@onready var _link: VisionLink = $VisionLink
 @onready var _hand_receiver = $HandDistanceReceiver
 
 # 开启：用双手距离控制颜色；关闭：恢复原来的匹配进度颜色。
@@ -31,6 +26,10 @@ var _time_remaining := ROUND_DURATION
 var _match_elapsed := 0.0
 var _transition_elapsed := 0.0
 var _match_held := false
+var _space_held := false
+var _last_shadow: Texture2D
+var _status_text := ""
+var _status_until := 0
 var _valid_image_masks: Array[Texture2D] = []
 
 var _header_label: Label
@@ -38,22 +37,25 @@ var _timer_label: Label
 var _message_label: Label
 var _progress_bar: ProgressBar
 var _prompt_label: Label
+var _score_label: Label
+var _calib_rect: ColorRect
 
 
 func _ready() -> void:
+	_link.calibration_finished.connect(_on_calibration_finished)
 	_collect_image_masks()
 	_build_hud()
 	_apply_target_shape()
 	_update_hud()
 
 
-# 游戏主循环更新关卡；启用手部颜色时，每帧同步最新靠近程度。
-# The main loop updates rounds and forwards the latest proximity when hand color is enabled.
 func _process(delta: float) -> void:
+	_update_shadow_mask()
 	if use_hand_color:
 		_update_particle_color(0.0)
 	if _state == GameState.PLAYING:
 		_time_remaining = maxf(_time_remaining - delta, 0.0)
+		_match_held = _link.matched or _space_held
 		if _match_held:
 			_match_elapsed += delta
 			_update_particle_color(_match_elapsed / MATCH_HOLD_DURATION)
@@ -77,17 +79,14 @@ func _process(delta: float) -> void:
 	_update_hud()
 
 
-# 键盘仅模拟形状匹配，不是真正的影子形状识别；先 Enter 开始再按住空格。
-# Keyboard input simulates matching, not shadow recognition; press Enter, then hold SPACE.
 func _unhandled_input(event: InputEvent) -> void:
 	if event is not InputEventKey:
 		return
 
 	if event.keycode == KEY_SPACE:
-		if event.pressed and not event.echo and _state == GameState.PLAYING:
-			_match_held = true
-		elif not event.pressed:
-			_match_held = false
+		if event.echo:
+			return      # holding the key repeats it; only the press and the release matter
+		_space_held = event.pressed and _state == GameState.PLAYING
 		return
 
 	if not event.pressed or event.echo:
@@ -104,6 +103,51 @@ func _unhandled_input(event: InputEvent) -> void:
 					_start_game()
 		KEY_R:
 			_start_game()
+		KEY_C:
+			_toggle_calibration_screen()
+
+
+func _update_shadow_mask() -> void:
+	# Hand the newest shadow to the wall. Dropped when vision reports no valid frame,
+	# otherwise the last outline would stay on the wall forever.
+	var shadow: Texture2D = _link.shadow_texture if _link.valid else null
+	if shadow == _last_shadow:
+		return
+	_last_shadow = shadow
+	_field.set_shadow_mask(shadow)
+
+
+func _toggle_calibration_screen() -> void:
+	# Solid green screen for the vision calibration: a saturated color is easy to
+	# separate from a white wall, whatever the room light is.
+	if _calib_rect == null:
+		var layer := CanvasLayer.new()
+		layer.layer = 20
+		add_child(layer)
+		_calib_rect = ColorRect.new()
+		_calib_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_calib_rect.color = Color(0.0, 1.0, 0.0)
+		_calib_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		layer.add_child(_calib_rect)
+	_calib_rect.visible = not _calib_rect.visible
+	if _calib_rect.visible:
+		_link.request_calibration()
+
+
+func _on_calibration_finished(ok: bool, error: String) -> void:
+	# The green screen always goes away, so pressing C again is always a fresh attempt.
+	if _calib_rect != null:
+		_calib_rect.visible = false
+	if ok:
+		_set_status("Calibrated")
+	else:
+		_set_status("Calibration failed: %s" % error)
+		push_warning("vision: calibration failed (%s)" % error)
+
+
+func _set_status(text: String) -> void:
+	_status_text = text
+	_status_until = Time.get_ticks_msec() + 3000
 
 
 func _start_game() -> void:
@@ -133,13 +177,15 @@ func _finish_round(success: bool) -> void:
 		_update_particle_color(0.0)
 
 
-# 切换中央空洞的遮罩；颜色控制不会改变该形状选择逻辑。
-# Switch the central hole mask; color control does not change shape selection.
 func _apply_target_shape() -> void:
+	var mask: Texture2D
 	if _shape_index < SHAPES.size():
-		_field.set_hole_mask(_create_hole_mask(SHAPES[_shape_index]))
+		mask = _create_hole_mask(SHAPES[_shape_index])
 	else:
-		_field.set_hole_mask(_valid_image_masks[_shape_index - SHAPES.size()])
+		mask = _valid_image_masks[_shape_index - SHAPES.size()]
+	_field.set_hole_mask(mask)
+	# Vision uses the same hardened mask the particles see.
+	_link.set_target(_field.hole_mask if _field.hole_mask else mask, _shape_index)
 
 
 func _collect_image_masks() -> void:
@@ -168,8 +214,6 @@ func _round_name(index: int) -> String:
 	return mask_name.replace("_", " ").to_upper()
 
 
-# 生成黑色形状、白色背景的图像，供粒子运动和绘制着色器共同使用。
-# Generate a black shape on a white background for both motion and drawing shaders.
 func _create_hole_mask(shape_name: String) -> Texture2D:
 	var image := Image.create(MASK_SIZE, MASK_SIZE, false, Image.FORMAT_RGBA8)
 	for pixel_y in range(MASK_SIZE):
@@ -233,6 +277,13 @@ func _build_hud() -> void:
 	_progress_bar.modulate = Color(1.0, 0.82, 0.35, 1.0)
 	root.add_child(_progress_bar)
 
+	_score_label = Label.new()
+	_score_label.position = Vector2(24, 18)
+	_score_label.add_theme_font_size_override("font_size", 20)
+	_score_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.6))
+	_score_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.9))
+	root.add_child(_score_label)
+
 	_prompt_label = _make_label(root, Control.PRESET_BOTTOM_WIDE, -70.0, -20.0, 18)
 	_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_prompt_label.add_theme_color_override("font_color", Color(0.78, 0.86, 1.0))
@@ -259,16 +310,17 @@ func _update_hud() -> void:
 		_round_name(_shape_index),
 	]
 	_timer_label.text = "TIME  %02d" % ceili(_time_remaining)
+	_score_label.text = ("SIMILARITY  %.2f" % _link.iou) if _link.valid else "SIMILARITY  --"
 	_progress_bar.value = minf(_match_elapsed, MATCH_HOLD_DURATION)
 
 	match _state:
 		GameState.INTRO:
 			_message_label.text = "Match your shadow to the glowing shape"
-			_prompt_label.text = "Press ENTER to begin  |  Prototype: hold SPACE to simulate a match"
+			_prompt_label.text = "Press ENTER to begin  |  SPACE = simulate  |  C = recalibrate"
 			_timer_label.text = ""
 		GameState.PLAYING:
 			_message_label.text = "Hold your shadow in the shape" if _match_held else "Move your shadow into the shape"
-			_prompt_label.text = "Hold SPACE to simulate a shadow match  |  R restart"
+			_prompt_label.text = "Move your shadow into the shape  |  SPACE = simulate  |  R restart"
 		GameState.ROUND_SUCCESS:
 			_message_label.text = "Shape matched!"
 			_prompt_label.text = "Next shape..."
@@ -282,12 +334,12 @@ func _update_hud() -> void:
 			_prompt_label.text = "Press ENTER to play again"
 			_timer_label.text = ""
 
-# 整合接口：手部模式用 proximity；关闭后回到原来的匹配进度。
-# Integration bridge: use proximity in hand mode, otherwise use the original match progress.
+	if Time.get_ticks_msec() < _status_until:
+		_prompt_label.text = _status_text
+
+
 func _update_particle_color(match_score: float) -> void:
-	if use_hand_color:
-		# set_match_score 是沿用的接口名，这里传的是靠近程度，不是形状识别得分。
-		# set_match_score is a reused name; here its input is proximity, not a shape-recognition score.
+	if use_hand_color and _hand_receiver != null:
 		_field.set_match_score(_hand_receiver.proximity)
 	else:
 		_field.set_match_score(match_score)
