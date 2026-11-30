@@ -35,10 +35,12 @@ const HARDEN_THRESHOLD := 0.5
 @export_range(0.0, 1.0) var color_saturation: float = 0.5
 ## Larger spread makes neighboring patches change at more different distances.
 @export_range(0.0, 0.8) var color_spread: float = 0.45
-## Smaller values make color changes slower; units are inverse seconds.
+## Smaller values make feedback changes slower; units are inverse seconds.
 @export_range(0.1, 10.0) var color_response_speed: float = 2.0
-var _color_target: float = 0.0
-var _color_progress: float = 0.0
+var _distance_target: float = 0.0
+var _distance_progress: float = 0.0
+var _score_target: float = 0.0
+var _score_progress: float = 0.0
 
 
 func _ready() -> void:
@@ -49,20 +51,24 @@ func _ready() -> void:
 	particles.emitting = true
 	_apply_shared_uniforms()
 	_apply_shadow_mask()
-	set_match_score(0.0)
+	set_feedback(0.0, 0.0)
 	_update_visibility_aabb()
 
 
-# Receive a target only; smooth it once per frame, independent of call count.
-func set_match_score(score: float) -> void:
-	_color_target = clampf(score, 0.0, 1.0)
+# Receive targets only; smooth them once per frame, independent of call count.
+func set_feedback(distance_proximity: float, match_score: float) -> void:
+	_distance_target = clampf(distance_proximity, 0.0, 1.0)
+	_score_target = clampf(match_score, 0.0, 1.0)
 
 
 func _process(delta: float) -> void:
-	# A slower response prevents camera noise from rapidly sweeping the hue wheel.
-	_color_progress = lerpf(_color_progress, _color_target, 1.0 - exp(-color_response_speed * delta))
+	_distance_progress = lerpf(
+		_distance_progress, _distance_target, 1.0 - exp(-color_response_speed * delta))
+	_score_progress = lerpf(
+		_score_progress, _score_target, 1.0 - exp(-color_response_speed * delta))
 	if _draw_material:
-		_draw_material.set_shader_parameter("color_progress", _color_progress)
+		_draw_material.set_shader_parameter("distance_proximity", _distance_progress)
+		_draw_material.set_shader_parameter("match_score", _score_progress)
 		_draw_material.set_shader_parameter("color_saturation", color_saturation)
 		_draw_material.set_shader_parameter("color_spread", color_spread)
 

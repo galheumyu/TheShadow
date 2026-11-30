@@ -4,8 +4,10 @@ render_mode blend_add, depth_draw_never, cull_disabled, unshaded, shadows_disabl
 uniform sampler2D particle_tex : source_color, filter_linear;
 uniform sampler2D hole_mask : source_color, filter_nearest, hint_default_white;
 uniform vec2 wall_half_extents = vec2(6.0, 3.5);
-// Distance / match drives staggered per-particle colors (CUSTOM.w = stable patch).
-uniform float color_progress : hint_range(0.0, 1.0) = 0.0;
+// Distance drives staggered per-particle hues (CUSTOM.w = stable patch).
+uniform float distance_proximity : hint_range(0.0, 1.0) = 0.0;
+// Similarity controls brightness while retaining visibility at a low score.
+uniform float match_score : hint_range(0.0, 1.0) = 0.0;
 uniform float color_saturation : hint_range(0.0, 1.0) = 0.5;
 uniform float color_spread : hint_range(0.0, 0.8) = 0.45;
 uniform float emission_strength : hint_range(0.0, 8.0) = 1.45;
@@ -29,7 +31,7 @@ void vertex() {
 	float patch = INSTANCE_CUSTOM.w;
 	float begin = patch * color_spread;
 	float finish = 1.0 - (1.0 - patch) * color_spread;
-	float local_progress = smoothstep(begin, finish, color_progress);
+	float local_progress = smoothstep(begin, finish, distance_proximity);
 	float hue = fract(mix(2.0 / 3.0, -1.0, local_progress));
 	local_particle_color = hue_to_rgb(hue);
 
@@ -56,7 +58,8 @@ void vertex() {
 void fragment() {
 	vec4 tex = texture(particle_tex, UV);
 	float alpha = tex.a * hole_fade;
-	vec3 col = local_particle_color * tex.rgb;
+	float score_brightness = mix(0.25, 2.0, match_score);
+	vec3 col = local_particle_color * tex.rgb * score_brightness;
 	float emit = mix(emission_strength, emission_strength * rim_emission_boost, is_rim_v);
 	ALBEDO = col * alpha;
 	ALPHA = max(alpha, 0.001);
