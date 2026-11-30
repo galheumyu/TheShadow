@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import itertools
 import os
 import tempfile
@@ -6,7 +8,7 @@ import unittest
 import cv2
 import numpy as np
 
-from vision.calibration import (Calibration, find_corners_auto, find_corners_auto_color,
+from vision.calibration import (Calibration, find_board_corners, find_corners_auto, find_corners_auto_color,
                                 order_corners)
 from vision.frame_source import SyntheticSource
 
@@ -40,6 +42,17 @@ class AutoCornersTest(unittest.TestCase):
         self.assertIsNotNone(corners)
         for got, want in zip(corners, order_corners(quad)):
             self.assertLess(np.linalg.norm(got - want), 3.0)
+
+    def test_board_in_grayscale_with_perspective_and_one_hidden_marker(self):
+        board = cv2.imread(str(Path(__file__).resolve().parents[2] / "calibration_board.png"),
+                           cv2.IMREAD_GRAYSCALE)
+        board[:180, :180] = 255
+        src = np.float32([[0, 0], [959, 0], [959, 539], [0, 539]])
+        dst = np.float32([[384, 179], [817, 171], [964, 399], [364, 414]])
+        frame = cv2.warpPerspective(board, cv2.getPerspectiveTransform(src, dst), (1280, 720))
+        corners = find_board_corners(frame)
+        self.assertIsNotNone(corners)
+        np.testing.assert_allclose(corners, dst, atol=3)
 
     def test_color_needs_a_colored_area(self):
         frame = np.full((360, 640, 3), 60, dtype=np.uint8)

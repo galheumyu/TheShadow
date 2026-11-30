@@ -22,7 +22,8 @@ from .calibration import Calibration, calibrate
 from .config import Config
 from .frame_source import FrameSource, SyntheticSource, VideoFileSource, WebcamSource
 from .matcher import MatchTracker
-from .pipeline import VisionPipeline, render_debug
+from .pipeline import VisionPipeline
+from .preview import CameraPreview
 from .segmenter import ShadowSegmenter
 from .shapes import SHAPE_NAMES, make_shape_mask, shift_mask
 from .transport import UdpTransport
@@ -87,7 +88,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     source = build_source(args.source, cfg, args.synthetic_shadow, args.synthetic_shift,
                           args.size)
     calib: Optional[Calibration] = None
-    if args.source == "synthetic" and not os.path.exists(args.calibration):
+    if args.session_calibration:
+        log.info("Waiting for in-game calibration")
+    elif args.source == "synthetic" and not os.path.exists(args.calibration):
         # Demo convenience: calibrate against the synthetic white screen automatically.
         shadow_free = SyntheticSource(screen_size=cfg.work_size)
         calib = calibrate(shadow_free, mode="auto", confirm=False)
@@ -103,7 +106,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     tracker = MatchTracker(cfg.match_enter, cfg.match_exit, cfg.iou_smoothing)
     transport = UdpTransport(cfg.listen_addr, cfg.godot_addr)
     pipeline = VisionPipeline(source, calib, segmenter, tracker, transport,
-                              cfg.work_size, cfg.target_fps, args.calibration)
+                              cfg.work_size, cfg.target_fps,
+                              None if args.session_calibration else args.calibration)
     log.info("listening on %s:%d, sending to %s:%d", cfg.listen_addr[0],
              transport.listen_port, cfg.godot_addr[0], cfg.godot_addr[1])
 
@@ -114,13 +118,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         cv2.createTrackbar("threshold", window, segmenter.threshold, 255,
                            lambda v: setattr(segmenter, "threshold", v))
 
+        preview = CameraPreview(pipeline, lambda image: cv2.imshow(window, image))
+        cv2.setMouseCallback(window, preview.on_mouse)
+
         def on_step(out):
-            if out is not None and out.screen is not None:
-                vis = render_debug(out.screen, out.shadow, pipeline.target_mask)
-                text = "iou %.2f%s" % (out.result["iou"], "  MATCHED" if out.result["matched"] else "")
-                cv2.putText(vis, text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.9,
-                            (0, 255, 255), 2)
-                cv2.imshow(window, vis)
+            if pipeline.camera_frame is not None:
+                cv2.imshow(window, preview.render(pipeline.camera_frame, out))
             return cv2.waitKey(1) & 0xFF != ord("q")
 
     try:
@@ -146,7 +149,7 @@ def main(argv=None) -> int:
     p_cal.add_argument("--source", default="webcam:0", help="webcam[:N], video:PATH or synthetic")
     p_cal.add_argument("--mode", choices=("auto", "color", "manual", "auto_then_manual"),
                        default="auto_then_manual",
-                       help="color = the game shows a plain green screen (press C in game)")
+                       help="color = project a plain green screen for standalone calibration")
     p_cal.add_argument("--size", type=parse_size, help="camera capture WxH, e.g. 1280x720")
     p_cal.add_argument("--out", default=cfg.calibration_path)
     p_cal.add_argument("--no-confirm", action="store_true",
@@ -156,6 +159,8 @@ def main(argv=None) -> int:
     p_run = sub.add_parser("run", help="detect shadows and talk to Godot")
     p_run.add_argument("--source", default="webcam:0", help="webcam[:N], video:PATH or synthetic")
     p_run.add_argument("--calibration", default=cfg.calibration_path)
+    p_run.add_argument("--session-calibration", action="store_true",
+                       help="start uncalibrated and keep calibration in memory")
     p_run.add_argument("--show", action="store_true", help="debug window with threshold slider")
     p_run.add_argument("--listen", type=parse_addr, help="HOST:PORT to receive from Godot")
     p_run.add_argument("--godot", type=parse_addr, help="HOST:PORT to send results to")

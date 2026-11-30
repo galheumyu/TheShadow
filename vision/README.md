@@ -38,8 +38,9 @@ Two terminals: Godot runs the game, this folder runs vision.
    ```
    python -m vision.main run --source webcam:0 --size 1280x720 --show
    ```
-   `--show` opens a debug window (calibrated image, shadow in red, target outline in green)
-   with a threshold slider.
+   `--show` displays the full camera view with four numbered calibration corners.
+   Drag a corner to preview the region. Release to apply and save it.
+   The red shadow overlay, green target outline and threshold slider remain available.
 3. In the game press R (or ENTER) to start a round.
 
 `--size` is not optional: the calibration corners are stored for one camera resolution, and
@@ -50,24 +51,19 @@ game has no target until the next round (press R).
 
 ## Calibrating
 
-Once per camera/projector position, and again whenever either moves or the resolution
-changes.
+At startup the game loads the last saved region for the same camera resolution. Press **C** to show a white calibration board with four coded corner markers. Keep at least three visible. Vision uses their positions to recover the full projection bounds.
+Vision waits one second for exposure, then collects at least twelve stable detections
+over two seconds and uses the median position of each corner. The calibration board closes
+on success or after an eight-second timeout. You can also drag a corner in the preview
+and release to apply it. Both methods save the region to `vision/calibration.json` for the next launch.
 
-1. With the game running, press **C**: the projector shows a plain green screen.
-2. ```
-   python -m vision.main calibrate --source webcam:0 --size 1280x720 --mode color --no-confirm
-   ```
-3. Press C again to hide the green screen.
-
-The green screen is found by saturation, so a white wall lit by a lamp does not confuse it;
-a white screen would, because the brightness difference between projection and wall is too
-small. The result goes to `vision/calibration.json` (ignored by git).
+For standalone calibration, the `calibrate` command writes `vision/calibration.json`.
 
 Other calibration modes:
 
 | `--mode` | What it does |
 |---|---|
-| `color` | Saturated (green) area; needs the game's C screen. Most robust. |
+| `color` | Saturated (green) area; show a full-screen green image for standalone calibration. Most robust. |
 | `auto` | Brightest quad, for a plain white screen. Shows the result for confirmation. |
 | `manual` | Click the four corners in a live window; R resets, Enter accepts, Esc cancels. |
 | `auto_then_manual` | Default: try `auto`, fall back to `manual`. |
@@ -173,7 +169,12 @@ outside the target), `matched`, `valid`. Smoothing, thresholds and hysteresis li
 `matcher.py` and `config.py`.
 
 `ParticleWall.gd` calls `set_target()` whenever a round starts, and press **C** to show the
-green calibration screen.
+calibration board.
+
+`VisionLink` pings vision once per second. `OS.kill` in `_exit_tree` only runs on a graceful
+quit — stopping the game from the editor skips it — so vision also exits on its own after
+6 s without a message (`HEARTBEAT_TIMEOUT` in `pipeline.py`). Clients that never ping, such
+as `tools/mock_godot.py`, disable that watchdog.
 
 ## Tuning and known limitations
 

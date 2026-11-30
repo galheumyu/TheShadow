@@ -7,7 +7,6 @@ const ROUND_DURATION := 35.0
 const MATCH_HOLD_DURATION := 2.0
 const SUCCESS_PAUSE := 1.5
 const MASK_SIZE := 256
-const WALL_ASPECT_RATIO := 12.0 / 7.0
 
 @export_category("Shape Matching")
 ## Optional image-mask rounds appended after the built-in rounds. Use an opaque 12:7 image with the shape in black and the background in white.
@@ -34,15 +33,27 @@ var _message_label: Label
 var _progress_bar: ProgressBar
 var _prompt_label: Label
 var _score_label: Label
-var _calib_rect: ColorRect
+var _calib_rect: TextureRect
 
 
 func _ready() -> void:
+	_fit_particle_wall()
+	get_viewport().size_changed.connect(_fit_particle_wall)
 	_link.calibration_finished.connect(_on_calibration_finished)
 	_collect_image_masks()
 	_build_hud()
 	_apply_target_shape()
 	_update_hud()
+
+
+func _fit_particle_wall() -> void:
+	var camera: Camera3D = $Camera3D
+	var viewport_size := get_viewport().get_visible_rect().size
+	if viewport_size.x <= 0 or viewport_size.y <= 0:
+		return
+	var depth := -camera.to_local(_field.global_position).z
+	var corner := _field.to_local(camera.project_position(viewport_size, depth))
+	_field.wall_half_extents = Vector2(absf(corner.x), absf(corner.y))
 
 
 func _process(delta: float) -> void:
@@ -111,24 +122,25 @@ func _update_shadow_mask() -> void:
 
 
 func _toggle_calibration_screen() -> void:
-	# Solid green screen for the vision calibration: a saturated color is easy to
-	# separate from a white wall, whatever the room light is.
 	if _calib_rect == null:
 		var layer := CanvasLayer.new()
 		layer.layer = 20
 		add_child(layer)
-		_calib_rect = ColorRect.new()
-		_calib_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		_calib_rect.color = Color(0.0, 1.0, 0.0)
+		_calib_rect = TextureRect.new()
+		_calib_rect.visible = false
+		_calib_rect.texture = preload("res://calibration_board.png")
+		_calib_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_calib_rect.stretch_mode = TextureRect.STRETCH_SCALE
 		_calib_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		layer.add_child(_calib_rect)
+		_calib_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_calib_rect.visible = not _calib_rect.visible
 	if _calib_rect.visible:
 		_link.request_calibration()
 
 
 func _on_calibration_finished(ok: bool, error: String) -> void:
-	# The green screen always goes away, so pressing C again is always a fresh attempt.
+	# The calibration board always goes away, so pressing C again is always a fresh attempt.
 	if _calib_rect != null:
 		_calib_rect.visible = false
 	if ok:
@@ -205,6 +217,7 @@ func _round_name(index: int) -> String:
 
 
 func _create_hole_mask(shape_name: String) -> Texture2D:
+	var aspect := _field.wall_half_extents.aspect()
 	var image := Image.create(MASK_SIZE, MASK_SIZE, false, Image.FORMAT_RGBA8)
 	for pixel_y in range(MASK_SIZE):
 		for pixel_x in range(MASK_SIZE):
@@ -213,7 +226,7 @@ func _create_hole_mask(shape_name: String) -> Texture2D:
 				for sample_x in range(2):
 					var x := ((pixel_x + (float(sample_x) + 0.5) * 0.5) / MASK_SIZE) * 2.0 - 1.0
 					var y := ((pixel_y + (float(sample_y) + 0.5) * 0.5) / MASK_SIZE) * 2.0 - 1.0
-					if _point_is_inside_shape(shape_name, x, y):
+					if _point_is_inside_shape(shape_name, x * aspect, y):
 						covered_samples += 1
 
 			var outside_value := 1.0 - float(covered_samples) / 4.0
@@ -222,8 +235,7 @@ func _create_hole_mask(shape_name: String) -> Texture2D:
 	return ImageTexture.create_from_image(image)
 
 
-func _point_is_inside_shape(shape_name: String, x: float, y: float) -> bool:
-	var shape_x := x * WALL_ASPECT_RATIO
+func _point_is_inside_shape(shape_name: String, shape_x: float, y: float) -> bool:
 	match shape_name:
 		"CIRCLE":
 			return Vector2(shape_x, y).length_squared() <= 0.34 * 0.34
