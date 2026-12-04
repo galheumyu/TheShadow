@@ -19,9 +19,8 @@ class_name VisionLink
 @export var autostart := true
 @export var vision_source := "webcam:0"
 @export var vision_size := "1280x720"
-## Show vision's own debug window (calibrated image, shadow, threshold slider).
-## Off by default: that window takes the keyboard focus away from the game.
-@export var show_debug_window := false
+## Show vision's own debug window (full camera view, draggable calibration corners, threshold slider).
+@export var show_debug_window := true
 
 signal score_received(iou: float, matched: bool)
 signal calibration_finished(ok: bool, error: String)
@@ -36,6 +35,8 @@ var _target_id := 0
 var _target_packet := PackedByteArray()
 var _acked := true
 var _resend_in := 0.0
+var _ping_in := 0.0
+var _ping_packet := PackedByteArray()
 var _overlay: TextureRect
 var _label: Label
 var _vision_pid := -1
@@ -47,6 +48,7 @@ func _ready() -> void:
 		push_error("VisionLink: cannot listen on port %d" % listen_port)
 	if show_overlay:
 		_build_overlay()
+	_ping_packet = '{"type":"ping"}'.to_utf8_buffer()
 	if autostart:
 		_start_vision()
 
@@ -77,12 +79,13 @@ func _start_vision() -> void:
 ## Ask vision to recalibrate; it answers with calibration_finished.
 func request_calibration() -> void:
 	_socket.set_dest_address(vision_host, vision_port)
-	_socket.put_packet(JSON.stringify({"type": "calibrate"}).to_utf8_buffer())
+	_socket.put_packet(JSON.stringify({"type": "calibrate", "pattern": "board_v1"}).to_utf8_buffer())
 
 
 func _process(delta: float) -> void:
 	_receive()
 	_resend(delta)
+	_send_heartbeat(delta)
 	if show_overlay:
 		_update_overlay()
 
@@ -154,6 +157,16 @@ func _resend(delta: float) -> void:
 		_resend_in = 1.0     # UDP drops packets: repeat until vision acknowledges
 		_socket.set_dest_address(vision_host, vision_port)
 		_socket.put_packet(_target_packet)
+
+
+func _send_heartbeat(delta: float) -> void:
+	# The kill in _exit_tree only runs on a graceful quit; stopping the game from the
+	# editor skips it. Vision exits on its own when the heartbeat stops.
+	_ping_in -= delta
+	if _ping_in <= 0.0:
+		_ping_in = 1.0
+		_socket.set_dest_address(vision_host, vision_port)
+		_socket.put_packet(_ping_packet)
 
 
 func _build_overlay() -> void:

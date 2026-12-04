@@ -3,10 +3,12 @@
 Transport: UDP, one UTF-8 JSON object per datagram.
 
 Godot -> vision
-    calibrate   {"type": "calibrate"}
-        Recalibrate from the next frames. The projector should be showing a plain
-        saturated colour (the game's C screen). Vision keeps trying for ~2 s and answers
-        with calibrate_ack.
+    ping        {"type": "ping"}
+        Sent every second. Vision exits once it stops arriving, so the process never
+        outlives the game (killing it from Godot only works on a graceful quit).
+    calibrate   {"type": "calibrate", "pattern": "board_v1"}
+        The game displays a white board with four coded markers.
+        Requests without a pattern use the legacy green screen. Vision replies with calibrate_ack.
     set_target  {"type": "set_target", "target_id": int, "w": int, "h": int,
                  "mask_png_b64": str}
         The target shape in *projected screen coordinates*, as a PNG (base64).

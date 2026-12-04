@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import tempfile
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple
 
@@ -76,8 +78,17 @@ class Calibration:
             "camera_size": list(self.camera_size),
             "corner_order": list(CORNER_NAMES),
         }
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        # Stopping the game can kill vision mid-write. Replace only a complete file.
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(path)), mode="w",
+                                         encoding="utf-8", delete=False) as f:
+            temp_path = f.name
+            try:
+                json.dump(data, f, indent=2)
+                f.close()
+                os.replace(temp_path, path)
+            finally:
+                if os.path.exists(temp_path):
+                    os.unlink(temp_path)
 
     @classmethod
     def load(cls, path: str) -> "Calibration":
@@ -89,18 +100,23 @@ class Calibration:
 
 
 def _quad_from_binary(binary: np.ndarray, what: str, min_area_ratio: float = 0.05,
-                      border_margin: int = 2) -> Optional[np.ndarray]:
+                      border_margin: int = 2, min_fill: float = 0.0) -> Optional[np.ndarray]:
     """Largest quadrilateral in a binary mask, as 4 corners, or None."""
     h, w = binary.shape
     contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        log.info("auto calibration: no %s found", what)
-        return None
-    largest = max(contours, key=cv2.contourArea)
-    if cv2.contourArea(largest) < min_area_ratio * w * h:
-        log.info("auto calibration: %s is too small", what)
-        return None
-    hull = cv2.convexHull(largest)
+    for contour in sorted(contours, key=cv2.contourArea, reverse=True):
+        area = cv2.contourArea(contour)
+        if area < min_area_ratio * w * h:
+            break
+        quad = _contour_quad(contour, w, h, border_margin)
+        if quad is not None and area >= min_fill * cv2.contourArea(quad):
+            return quad
+    log.debug("no suitable %s quadrilateral", what)
+    return None
+
+
+def _contour_quad(contour, w, h, border_margin):
+    hull = cv2.convexHull(contour)
     perimeter = cv2.arcLength(hull, True)
     quad = None
     for eps in np.linspace(0.01, 0.10, 19):
@@ -111,12 +127,10 @@ def _quad_from_binary(binary: np.ndarray, what: str, min_area_ratio: float = 0.0
         if len(approx) < 4:
             break
     if quad is None:
-        log.info("auto calibration: %s is not a quadrilateral", what)
         return None
     near_border = ((quad[:, 0] < border_margin) | (quad[:, 0] > w - 1 - border_margin) |
                    (quad[:, 1] < border_margin) | (quad[:, 1] > h - 1 - border_margin))
     if near_border.any():
-        log.info("auto calibration: %s touches the camera frame border", what)
         return None
     return order_corners(quad)
 
@@ -156,21 +170,37 @@ def find_corners_auto_color(frame: np.ndarray, hue_range: Tuple[int, int] = (35,
             (sat >= min_saturation) & (val >= min_value)).astype(np.uint8) * 255
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-    corners = _quad_from_binary(mask, "green area", min_area_ratio, border_margin)
-    if corners is None:
-        return None
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    largest = max(contours, key=cv2.contourArea)
-    quad_area = cv2.contourArea(corners.astype(np.float32))
-    fill = cv2.contourArea(largest) / quad_area if quad_area > 0 else 0.0
-    if fill < min_fill:
-        log.info("auto calibration: green area only fills %.0f%% of its quad "
-                 "(something is in the way?)", 100 * fill)
-        return None
-    return corners
+    return _quad_from_binary(mask, "green area", min_area_ratio, border_margin, min_fill)
 
 
-def _draw_quad(img: np.ndarray, pts, color=(0, 255, 0)) -> None:
+# Pixel coordinates on the 960 x 540 board displayed by ParticleWall.
+_BOARD_MARKERS = ((36, 36), (804, 36), (804, 384), (36, 384))
+_BOARD_DETECTOR = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50))
+
+
+def find_board_corners(frame):
+    observed, ids, _ = _BOARD_DETECTOR.detectMarkers(frame)
+    if ids is None:
+        return None
+    layout, camera = [], []
+    offsets = np.float32([[0, 0], [119, 0], [119, 119], [0, 119]])
+    seen = set()
+    for marker, marker_id in zip(observed, ids.ravel()):
+        if marker_id in range(4) and marker_id not in seen:
+            seen.add(marker_id)
+            layout.extend(offsets + _BOARD_MARKERS[marker_id])
+            camera.extend(marker.reshape(4, 2))
+    if len(seen) < 3:
+        return None
+    transform, inliers = cv2.findHomography(np.float32(layout), np.float32(camera), cv2.RANSAC, 2.5)
+    if transform is None or sum(row.sum() >= 3 for row in inliers.reshape(-1, 4)) < 3:
+        return None
+    bounds = np.float32([[[0, 0], [959, 0], [959, 539], [0, 539]]])
+    corners = cv2.perspectiveTransform(bounds, transform)[0]
+    return corners if cv2.isContourConvex(corners) else None
+
+
+def draw_quad(img: np.ndarray, pts, color=(0, 255, 0)) -> None:
     pts = [tuple(int(round(v)) for v in p) for p in pts]
     for i, p in enumerate(pts):
         cv2.circle(img, p, 5, color, -1)
@@ -215,7 +245,7 @@ def confirm_corners(source: FrameSource, corners: np.ndarray,
                 cv2.waitKey(10)
                 continue
             vis = frame.copy()
-            _draw_quad(vis, corners)
+            draw_quad(vis, corners)
             cv2.putText(vis, "Enter = accept   Esc / M = click corners manually", (10, 25),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
             cv2.imshow(window, vis)
@@ -256,7 +286,7 @@ def find_corners_manual(source: FrameSource, window: str = "Calibration") -> Opt
                 cv2.waitKey(10)
                 continue
             vis = frame.copy()
-            _draw_quad(vis, clicked)
+            draw_quad(vis, clicked)
             if len(clicked) < 4:
                 text = "Click the %s corner of the projected area" % CORNER_NAMES[len(clicked)]
             else:

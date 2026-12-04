@@ -2,12 +2,11 @@ extends Node3D
 
 enum GameState { INTRO, PLAYING, ROUND_SUCCESS, ROUND_FAILED, COMPLETE }
 
-const SHAPES := ["CIRCLE", "TRIANGLE", "SQUARE"]
-const ROUND_DURATION := 25.0
+const SHAPES := ["CIRCLE", "TRIANGLE", "SQUARE", "MOON"]
+const ROUND_DURATION := 35.0
 const MATCH_HOLD_DURATION := 2.0
 const SUCCESS_PAUSE := 1.5
 const MASK_SIZE := 256
-const WALL_ASPECT_RATIO := 12.0 / 7.0
 
 @export_category("Shape Matching")
 ## Optional image-mask rounds appended after the built-in rounds. Use an opaque 12:7 image with the shape in black and the background in white.
@@ -15,11 +14,7 @@ const WALL_ASPECT_RATIO := 12.0 / 7.0
 
 @onready var _field: ParticleField = $ParticleField
 @onready var _link: VisionLink = $VisionLink
-@onready var _hand_receiver = $HandDistanceReceiver
-
-# 开启：用双手距离控制颜色；关闭：恢复原来的匹配进度颜色。
-# Enable: Use the distance between your hands to control the color; Disable: Restore the original color used for the matching progress.
-@export var use_hand_color: bool = true
+@onready var _hand_receiver: HandDistanceReceiver = $HandDistanceReceiver
 var _state: GameState = GameState.INTRO
 var _shape_index := 0
 var _time_remaining := ROUND_DURATION
@@ -38,10 +33,12 @@ var _message_label: Label
 var _progress_bar: ProgressBar
 var _prompt_label: Label
 var _score_label: Label
-var _calib_rect: ColorRect
+var _calib_rect: TextureRect
 
 
 func _ready() -> void:
+	_fit_particle_wall()
+	get_viewport().size_changed.connect(_fit_particle_wall)
 	_link.calibration_finished.connect(_on_calibration_finished)
 	_collect_image_masks()
 	_build_hud()
@@ -49,21 +46,27 @@ func _ready() -> void:
 	_update_hud()
 
 
+func _fit_particle_wall() -> void:
+	var camera: Camera3D = $Camera3D
+	var viewport_size := get_viewport().get_visible_rect().size
+	if viewport_size.x <= 0 or viewport_size.y <= 0:
+		return
+	var depth := -camera.to_local(_field.global_position).z
+	var corner := _field.to_local(camera.project_position(viewport_size, depth))
+	_field.wall_half_extents = Vector2(absf(corner.x), absf(corner.y))
+
+
 func _process(delta: float) -> void:
 	_update_shadow_mask()
-	if use_hand_color:
-		_update_particle_color(0.0)
 	if _state == GameState.PLAYING:
 		_time_remaining = maxf(_time_remaining - delta, 0.0)
 		_match_held = _link.matched or _space_held
 		if _match_held:
 			_match_elapsed += delta
-			_update_particle_color(_match_elapsed / MATCH_HOLD_DURATION)
 			if _match_elapsed >= MATCH_HOLD_DURATION:
 				_finish_round(true)
 		else:
 			_match_elapsed = 0.0
-			_update_particle_color(0.0)
 
 		if _state == GameState.PLAYING and _time_remaining <= 0.0:
 			_finish_round(false)
@@ -76,6 +79,7 @@ func _process(delta: float) -> void:
 				_shape_index += 1
 				_start_round()
 
+	_update_particle_feedback()
 	_update_hud()
 
 
@@ -118,24 +122,25 @@ func _update_shadow_mask() -> void:
 
 
 func _toggle_calibration_screen() -> void:
-	# Solid green screen for the vision calibration: a saturated color is easy to
-	# separate from a white wall, whatever the room light is.
 	if _calib_rect == null:
 		var layer := CanvasLayer.new()
 		layer.layer = 20
 		add_child(layer)
-		_calib_rect = ColorRect.new()
-		_calib_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		_calib_rect.color = Color(0.0, 1.0, 0.0)
+		_calib_rect = TextureRect.new()
+		_calib_rect.visible = false
+		_calib_rect.texture = preload("res://calibration_board.png")
+		_calib_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_calib_rect.stretch_mode = TextureRect.STRETCH_SCALE
 		_calib_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		layer.add_child(_calib_rect)
+		_calib_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_calib_rect.visible = not _calib_rect.visible
 	if _calib_rect.visible:
 		_link.request_calibration()
 
 
 func _on_calibration_finished(ok: bool, error: String) -> void:
-	# The green screen always goes away, so pressing C again is always a fresh attempt.
+	# The calibration board always goes away, so pressing C again is always a fresh attempt.
 	if _calib_rect != null:
 		_calib_rect.visible = false
 	if ok:
@@ -161,7 +166,6 @@ func _start_round() -> void:
 	_match_elapsed = 0.0
 	_transition_elapsed = 0.0
 	_match_held = false
-	_update_particle_color(0.0)
 	_apply_target_shape()
 
 
@@ -170,11 +174,9 @@ func _finish_round(success: bool) -> void:
 	_transition_elapsed = 0.0
 	if success:
 		_state = GameState.ROUND_SUCCESS
-		_update_particle_color(1.0)
 	else:
 		_state = GameState.ROUND_FAILED
 		_match_elapsed = 0.0
-		_update_particle_color(0.0)
 
 
 func _apply_target_shape() -> void:
@@ -215,6 +217,7 @@ func _round_name(index: int) -> String:
 
 
 func _create_hole_mask(shape_name: String) -> Texture2D:
+	var aspect := _field.wall_half_extents.aspect()
 	var image := Image.create(MASK_SIZE, MASK_SIZE, false, Image.FORMAT_RGBA8)
 	for pixel_y in range(MASK_SIZE):
 		for pixel_x in range(MASK_SIZE):
@@ -223,7 +226,7 @@ func _create_hole_mask(shape_name: String) -> Texture2D:
 				for sample_x in range(2):
 					var x := ((pixel_x + (float(sample_x) + 0.5) * 0.5) / MASK_SIZE) * 2.0 - 1.0
 					var y := ((pixel_y + (float(sample_y) + 0.5) * 0.5) / MASK_SIZE) * 2.0 - 1.0
-					if _point_is_inside_shape(shape_name, x, y):
+					if _point_is_inside_shape(shape_name, x * aspect, y):
 						covered_samples += 1
 
 			var outside_value := 1.0 - float(covered_samples) / 4.0
@@ -232,8 +235,7 @@ func _create_hole_mask(shape_name: String) -> Texture2D:
 	return ImageTexture.create_from_image(image)
 
 
-func _point_is_inside_shape(shape_name: String, x: float, y: float) -> bool:
-	var shape_x := x * WALL_ASPECT_RATIO
+func _point_is_inside_shape(shape_name: String, shape_x: float, y: float) -> bool:
 	match shape_name:
 		"CIRCLE":
 			return Vector2(shape_x, y).length_squared() <= 0.34 * 0.34
@@ -241,6 +243,13 @@ func _point_is_inside_shape(shape_name: String, x: float, y: float) -> bool:
 			return y >= -0.34 and y <= 0.34 and absf(shape_x) <= (y + 0.34) * 0.5
 		"SQUARE":
 			return absf(shape_x) <= 0.31 and absf(y) <= 0.31
+		"MOON":
+			var centered_point := Vector2(shape_x, y)
+			var inner_circle_point := Vector2(shape_x - 0.14, y)
+			return (
+				centered_point.length_squared() <= 0.34 * 0.34
+				and inner_circle_point.length_squared() >= 0.30 * 0.30
+			)
 	return false
 
 
@@ -338,8 +347,8 @@ func _update_hud() -> void:
 		_prompt_label.text = _status_text
 
 
-func _update_particle_color(match_score: float) -> void:
-	if use_hand_color and _hand_receiver != null:
-		_field.set_match_score(_hand_receiver.proximity)
-	else:
-		_field.set_match_score(match_score)
+func _update_particle_feedback() -> void:
+	var distance_proximity := _hand_receiver.proximity if _hand_receiver.valid else 0.0
+	var match_score := _link.iou if _link.valid else 0.0
+	var hold_progress := clampf(_match_elapsed / MATCH_HOLD_DURATION, 0.0, 1.0)
+	_field.set_feedback(distance_proximity, maxf(match_score, hold_progress))

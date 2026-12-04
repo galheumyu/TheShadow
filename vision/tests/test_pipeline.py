@@ -1,5 +1,7 @@
 import base64
 import socket
+import tempfile
+from pathlib import Path
 import time
 import unittest
 
@@ -10,6 +12,7 @@ from vision.calibration import Calibration, find_corners_auto
 from vision.frame_source import FrameSource, SyntheticSource
 from vision.matcher import MatchTracker
 from vision.pipeline import VisionPipeline
+from vision.preview import CameraPreview
 from vision.protocol import decode_message, encode_message, make_set_target
 from vision.segmenter import ShadowSegmenter
 from vision.shapes import make_shape_mask, shift_mask
@@ -153,6 +156,78 @@ class PipelineTest(unittest.TestCase):
         self.send_target(1, "circle")
         out = self.step_until_target(pipeline)
         self.assertFalse(out.result["valid"])
+
+    def test_heartbeat_timeout_ends_the_loop(self):
+        pipeline = self.make_pipeline()
+        self.godot.sendto(encode_message({"type": "ping"}),
+                          ("127.0.0.1", self.transport.listen_port))
+        for _ in range(50):
+            pipeline.step()
+            if pipeline._heartbeat_seen:
+                break
+            time.sleep(0.01)
+        self.assertTrue(pipeline._heartbeat_seen)
+        pipeline._last_contact -= 100.0          # pretend Godot has been gone a while
+        started = time.monotonic()
+        pipeline.run(max_frames=200)
+        self.assertLess(time.monotonic() - started, 2.0)
+
+    def test_no_watchdog_without_a_heartbeat(self):
+        pipeline = self.make_pipeline()
+        pipeline._last_contact -= 100.0
+        pipeline.run(max_frames=3)               # mock clients never ping: keep running
+        self.assertFalse(pipeline._heartbeat_seen)
+
+    def test_corner_drag_applies_and_saves_only_on_release(self):
+        pipeline = self.make_pipeline()
+        presented = []
+        preview = CameraPreview(pipeline, presented.append)
+        self.send_target(1, "circle")
+        out = self.step_until_target(pipeline)
+        preview.render(pipeline.camera_frame, out)
+        x, y = map(int, self.calib.corners[0])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "calibration.json"
+            pipeline.calibration_path = str(path)
+            self.calib.save(path)
+            original = path.read_bytes()
+            preview.on_mouse(cv2.EVENT_LBUTTONDOWN, x, y, 0, None)
+            preview.on_mouse(cv2.EVENT_MOUSEMOVE, x + 30, y + 40, 0, None)
+            self.assertEqual(len(presented), 1)
+            self.assertTupleEqual(tuple(presented[0][y + 40, x + 30]), (0, 255, 0))
+            out = pipeline.step()
+            preview.render(pipeline.camera_frame, out)
+            self.assertIs(pipeline.calibration, self.calib)
+            np.testing.assert_array_equal(preview.region.corners[0], (x + 30, y + 40))
+            self.assertEqual(path.read_bytes(), original)
+            preview.on_mouse(cv2.EVENT_LBUTTONUP, x + 32, y + 41, 0, None)
+            np.testing.assert_array_equal(pipeline.calibration.corners[0], (x + 32, y + 41))
+            np.testing.assert_array_equal(Calibration.load(path).corners, pipeline.calibration.corners)
+
+    def test_inset_marker_recovers_projection_touching_camera_edges(self):
+        h, w = 540, 960
+        frame = np.zeros((h, w, 3), np.uint8)
+        inset = 0.12
+        points = np.float32([[0, 0], [w-1, 0], [w-1, h-1], [0, h-1]])
+        marker = np.rint(points * (1 - 2*inset) + np.array([w-1, h-1])*inset)
+        cv2.fillConvexPoly(frame, marker.astype(np.int32), (0, 255, 0))
+        pipeline = self.make_pipeline()
+        self.godot.sendto(encode_message({"type": "calibrate", "inset": inset}),
+                          ("127.0.0.1", self.transport.listen_port))
+        for _ in range(100):
+            pipeline._handle_messages()
+            if pipeline._calibrate_until:
+                break
+            time.sleep(0.001)
+        self.assertEqual(pipeline._marker_inset, inset)
+        pipeline._sample_after = 0
+        for _ in range(12):
+            pipeline._try_calibrate(frame)
+            if pipeline._corner_samples:
+                _, sample = pipeline._corner_samples[0]
+                pipeline._corner_samples[0] = (time.monotonic() - 2.1, sample)
+        self.assertFalse(pipeline._calibrate_until)
+        np.testing.assert_allclose(pipeline.calibration.corners, points, atol=2)
 
     def test_calibrate_request_is_answered(self):
         transport = UdpTransport(("127.0.0.1", 0), self.godot.getsockname())
