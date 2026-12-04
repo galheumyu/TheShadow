@@ -9,6 +9,7 @@ import time
 import urllib.request
 
 MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
+FINGERTIP_NEAR_METERS = 0.06
 
 
 # 用手腕和四个手指根部的平均位置估算掌心。
@@ -17,6 +18,10 @@ def palm_centers(hands):
     indices = (0, 5, 9, 13, 17)
     return [(sum(hand[i].x for i in indices) / len(indices),
              sum(hand[i].y for i in indices) / len(indices)) for hand in hands]
+
+
+def fingertips(hand):
+    return [(hand[i].x, hand[i].y) for i in (4, 8, 12, 16, 20)]
 
 
 def find_missing_palm(rgb, visible, previous_palms, detect_crop):
@@ -30,17 +35,21 @@ def find_missing_palm(rgb, visible, previous_palms, detect_crop):
     top, bottom = max(0, y - radius), min(height, y + radius)
     crop = rgb[top:bottom, left:right].copy()
 
-    for crop_x, crop_y in detect_crop(crop):
-        candidate = ((left + crop_x * (right - left)) / width,
-                     (top + crop_y * (bottom - top)) / height)
+    def full_frame_point(point):
+        crop_x, crop_y = point
+        return ((left + crop_x * (right - left)) / width,
+                (top + crop_y * (bottom - top)) / height)
+
+    for hand in detect_crop(crop):
+        candidate = full_frame_point(palm_centers([hand])[0])
         # 两次识别可能看到同一只手，掌心太近时跳过。
         # Skip detections that are too close to the hand already found.
         if math.dist(candidate, visible) > 0.04 and math.dist(candidate, missing) < math.dist(candidate, visible):
-            return candidate
+            return candidate, [full_frame_point(tip) for tip in fingertips(hand)]
     return None
 
 
-def distance_3d(depth, pixels):
+def points_3d(depth, pixels, radius):
     import numpy as np
     import pyrealsense2 as rs
 
@@ -51,18 +60,35 @@ def distance_3d(depth, pixels):
     points = []
     for x, y in pixels:
         if not (0 <= x < width and 0 <= y < height):
-            return None
-        # 在掌心附近取 11×11 像素，忽略空洞，取有效深度的中位数。
-        # Use the median of valid depth samples in an 11×11 window around the palm.
-        patch = depth_image[max(0, y - 5):y + 6, max(0, x - 5):x + 6]
+            continue
+        # 在采样点附近取有效深度的中位数，指尖用更小的窗口。
+        # Use the median of valid nearby depth samples, with a smaller window for fingertips.
+        patch = depth_image[max(0, y - radius):y + radius + 1,
+                            max(0, x - radius):x + radius + 1]
         samples = patch[patch > 0]
         if not samples.size:
-            return None
+            continue
         meters = float(np.median(samples)) * scale
         # 用对齐帧的内参，把像素和深度转成相机坐标系里的三维点。
         # Use the aligned frame intrinsics to turn pixel and depth into a 3D camera point.
         points.append(rs.rs2_deproject_pixel_to_point(intrinsics, [x, y], meters))
-    return math.dist(*points)
+    return points
+
+
+def distance_3d(depth, pixels):
+    palms = points_3d(depth, pixels, radius=5)
+    return math.dist(*palms) if len(palms) == 2 else None
+
+
+def fingertip_distance(depth, hand_tips, width, height):
+    first, second = [
+        points_3d(depth, [(math.floor(x * width), math.floor(y * height)) for x, y in tips], radius=2)
+        for tips in hand_tips
+    ]
+    # 只比较不同手的指尖，取最近三对的平均值。
+    # Compare fingertips across hands and average the three closest pairs.
+    closest = sorted(math.dist(a, b) for a in first for b in second)[:3]
+    return sum(closest) / len(closest) if closest else None
 
 
 # 将校准近端映射为 1、远端映射为 0；超出端点的值限制在 0 到 1。
@@ -89,16 +115,19 @@ def main():
         parser.error("Require 0 <= near < far")
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
-    # 通信约定：valid 表示双手测量有效；proximity 是给 Godot 的控制值。
-    # Message contract: valid marks a usable two-hand measurement; proximity drives Godot.
-    def send(valid, distance=None, centers=None):
+    # valid 表示有可用的颜色反馈，distance_m 始终表示掌心距离。
+    # valid marks usable color feedback; distance_m always means palm distance.
+    def send(valid, distance=None, centers=None, fingertips_near=False):
         # UDP sends one JSON message to Godot on the same computer.
         # Invalid measurements use null distance and a neutral target.
         mode = "realsense" if args.realsense else "simulation" if args.simulate else "webcam"
+        color_proximity = proximity(distance, args.near, args.far) if distance is not None else 0.0
+        if fingertips_near:
+            color_proximity = 1.0
         payload = dict(version=1, mode=mode, valid=valid, hand_count=len(centers or []),
                        distance_norm=None if args.realsense else distance,
                        distance_m=distance if args.realsense else None,
-                       proximity=proximity(distance, args.near, args.far) if valid else 0.0,
+                       proximity=color_proximity,
                        centers=centers or [])
         # JSON 转为 UTF-8 字节发往本机；127.0.0.1 不经过互联网。
         # Encode JSON as UTF-8 bytes and send locally; 127.0.0.1 does not use the internet.
@@ -187,7 +216,7 @@ def main():
 
                 def detect_crop(crop):
                     image = mp.Image(image_format=mp.ImageFormat.SRGB, data=crop)
-                    return palm_centers(crop_detector.detect(image).hand_landmarks)
+                    return crop_detector.detect(image).hand_landmarks
 
             while True:
                 depth = None
@@ -219,6 +248,7 @@ def main():
                 # Pass an RGB image and increasing timestamp to obtain this frame's hand landmarks.
                 result = detector.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), timestamp)
                 centers = palm_centers(result.hand_landmarks)
+                hand_tips = [fingertips(hand) for hand in result.hand_landmarks] if args.realsense else []
                 recovered = False
                 if args.realsense:
                     if len(centers) == 2:
@@ -227,20 +257,29 @@ def main():
                     elif len(centers) == 1 and timestamp - last_pair_time <= 500:
                         candidate = find_missing_palm(rgb, centers[0], last_pair, detect_crop)
                         if candidate is not None:
-                            centers.append(candidate)
+                            center, tips = candidate
+                            centers.append(center)
+                            hand_tips.append(tips)
                             recovered = True
                 pixels = [(math.floor(x * width), math.floor(y * height)) for x, y in centers]
                 distance = None
+                fingertips_near = False
                 status = "Show both hands"
                 if len(centers) == 2:
                     if depth is not None:
                         distance = distance_3d(depth, pixels)
                         status = "Missing palm depth"
+                        if distance is None:
+                            tip_gap = fingertip_distance(depth, hand_tips, width, height)
+                            if tip_gap is not None:
+                                fingertips_near = tip_gap <= FINGERTIP_NEAR_METERS
+                                label_near = "near" if fingertips_near else "outside near range"
+                                status = f"Fingertips: {tip_gap:.3f} m ({label_near})"
                     else:
                         a, b = centers
                         distance = math.hypot(a[0] - b[0], (a[1] - b[1]) * height / width)
                 valid = distance is not None
-                send(valid, distance, centers)
+                send(valid or fingertips_near, distance, centers, fingertips_near)
                 # Convert normalized centers to pixels only for drawing.
                 # 黄色掌心点、连线和文字只是调试显示，不参与距离计算。
                 # Palm markers, lines, and text are debug visuals and do not affect measurement.

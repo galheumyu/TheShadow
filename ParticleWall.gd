@@ -263,10 +263,10 @@ func _build_hud() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(root)
 
-	_header_label = _make_label(root, Control.PRESET_TOP_WIDE, 24.0, 76.0, 30)
+	_header_label = _make_label(root, Control.PRESET_TOP_WIDE, 24.0, 76.0, 26)
 	_header_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
-	_timer_label = _make_label(root, Control.PRESET_TOP_WIDE, 80.0, 116.0, 24)
+	_timer_label = _make_label(root, Control.PRESET_TOP_WIDE, 80.0, 116.0, 22)
 	_timer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 
 	_message_label = _make_label(root, Control.PRESET_BOTTOM_WIDE, -174.0, -120.0, 28)
@@ -286,16 +286,13 @@ func _build_hud() -> void:
 	_progress_bar.modulate = Color(1.0, 0.82, 0.35, 1.0)
 	root.add_child(_progress_bar)
 
-	_score_label = Label.new()
+	_score_label = _make_label(root, Control.PRESET_TOP_LEFT, 18.0, 48.0, 20)
 	_score_label.position = Vector2(24, 18)
-	_score_label.add_theme_font_size_override("font_size", 20)
-	_score_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.6))
-	_score_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.9))
-	root.add_child(_score_label)
+	_score_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.72, 0.86))
 
 	_prompt_label = _make_label(root, Control.PRESET_BOTTOM_WIDE, -70.0, -20.0, 18)
 	_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_prompt_label.add_theme_color_override("font_color", Color(0.78, 0.86, 1.0))
+	_prompt_label.add_theme_color_override("font_color", Color(0.84, 0.9, 1.0, 0.74))
 
 
 func _make_label(parent: Control, preset: Control.LayoutPreset, top: float, bottom: float, font_size: int) -> Label:
@@ -304,10 +301,15 @@ func _make_label(parent: Control, preset: Control.LayoutPreset, top: float, bott
 	label.offset_top = top
 	label.offset_bottom = bottom
 	label.add_theme_font_size_override("font_size", font_size)
-	label.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0))
-	label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.9))
-	label.add_theme_constant_override("shadow_offset_x", 2)
-	label.add_theme_constant_override("shadow_offset_y", 2)
+	label.add_theme_color_override("font_color", Color(0.97, 0.98, 1.0, 0.95))
+	# 两层低透明度的阴影，让文字边缘过渡更柔和。
+	# Two light shadow layers soften the edges around the text.
+	label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.16))
+	label.add_theme_constant_override("shadow_outline_size", 5)
+	label.add_theme_constant_override("shadow_offset_x", 0)
+	label.add_theme_constant_override("shadow_offset_y", 0)
+	label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.12))
+	label.add_theme_constant_override("outline_size", 2)
 	parent.add_child(label)
 	return label
 
@@ -348,7 +350,9 @@ func _update_hud() -> void:
 
 
 func _update_particle_feedback() -> void:
-	var distance_proximity := _hand_receiver.proximity if _hand_receiver.valid else 0.0
+	var distance_proximity := 0.0
+	if _hand_receiver.valid or _hand_receiver.holding_color:
+		distance_proximity = _hand_receiver.proximity
 	var match_score := _link.iou if _link.valid else 0.0
 	var hold_progress := clampf(_match_elapsed / MATCH_HOLD_DURATION, 0.0, 1.0)
 	_field.set_feedback(distance_proximity, maxf(match_score, hold_progress))

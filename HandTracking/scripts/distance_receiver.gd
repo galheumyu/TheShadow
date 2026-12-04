@@ -12,6 +12,7 @@ signal distance_updated(proximity: float, valid: bool, distance_norm: float)
 @export var smoothing_speed: float = 8.0
 var proximity: float = 0.0
 var valid: bool = false
+var holding_color: bool = false
 var distance_norm: float = -1.0
 var distance_m: float = -1.0
 # _target 是收到的目标值；proximity 是每帧逐渐接近目标的平滑值。
@@ -72,13 +73,13 @@ func _process(delta: float) -> void:
 		distance_m = -1.0
 	# 短暂遮挡时只留住颜色，距离仍立即标为无效。
 	# Brief occlusion holds the color while immediately marking the distance invalid.
-	var hold_color := not valid and Time.get_ticks_msec() < _hold_color_until_ms
-	if not valid and not hold_color:
+	holding_color = not valid and Time.get_ticks_msec() < _hold_color_until_ms
+	if not valid and not holding_color:
 		_target = 0.0
 	# Frame-rate-independent smoothing prevents abrupt color changes.
 	# 指数平滑使用 delta，减少帧率变化和测量抖动对颜色的影响。
 	# Exponential smoothing uses delta for consistent response across frame rates and less jitter.
-	if not hold_color:
+	if not holding_color:
 		proximity = lerpf(proximity, _target, 1.0 - exp(-smoothing_speed * delta))
 	# Consumers receive the smoothed value every frame, even between packets.
 	# 每帧广播平滑值；独立演示和颜色适配器可以订阅此信号。
