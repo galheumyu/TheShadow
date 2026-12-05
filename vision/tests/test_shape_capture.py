@@ -11,8 +11,8 @@ from vision.pipeline import VisionPipeline
 from vision.protocol import (SAFE_DATAGRAM, decode_message, encode_message, make_shape_capture,
                              make_shape_capture_error, png_b64_to_mask)
 from vision.segmenter import ShadowSegmenter
-from vision.shape_capture import (CaptureError, capture_shape, clean_shape, fill_small_holes,
-                                  largest_component, vote)
+from vision.shape_capture import (CaptureError, capture_shape, clean_shape, drop_small_pieces,
+                                  fill_small_holes, vote)
 from vision.transport import UdpTransport
 
 WORK = (640, 360)
@@ -51,13 +51,15 @@ class VoteAndCleanTest(unittest.TestCase):
         frames = [shape] * 6 + [glitch] * 2
         self.assertTrue(np.array_equal(vote(frames), shape))
 
-    def test_largest_component_drops_speckle(self):
+    def test_small_pieces_are_dropped_big_ones_stay(self):
         mask = np.zeros((100, 100), dtype=bool)
-        mask[10:60, 10:60] = True
-        mask[80:84, 80:84] = True
-        kept = largest_component(mask)
+        mask[10:60, 10:60] = True       # 2500 px
+        mask[70:90, 70:90] = True       # 400 px: big enough, a second piece
+        mask[80:84, 5:9] = True         # 16 px: speckle
+        kept = drop_small_pieces(mask, min_area=100)
         self.assertTrue(kept[30, 30])
-        self.assertFalse(kept[81, 81])
+        self.assertTrue(kept[80, 80])
+        self.assertFalse(kept[81, 6])
 
     def test_small_holes_are_filled_big_ones_stay(self):
         mask = np.zeros((200, 200), dtype=bool)
@@ -92,6 +94,31 @@ class VoteAndCleanTest(unittest.TestCase):
 
 
 class CaptureShapeTest(unittest.TestCase):
+    def test_two_hands_are_both_kept(self):
+        hand = hand_shape()
+        two = np.roll(hand, -150, axis=1) | np.roll(hand, 150, axis=1)
+        capture = capture_shape([two] * 10)
+        pieces = cv2.connectedComponents(capture.mask.astype(np.uint8), connectivity=8)[0] - 1
+        self.assertEqual(pieces, 2)
+        self.assertGreater(iou(capture.mask, two), 0.93)
+
+    def test_a_speck_next_to_a_hand_is_dropped(self):
+        hand = hand_shape()
+        speck = hand.copy()
+        speck[20:30, 20:30] = True      # 100 px, about 0.04 % of the image
+        capture = capture_shape([speck] * 10)
+        self.assertFalse(capture.mask[24, 24])
+        self.assertGreater(iou(capture.mask, hand), 0.93)
+
+    def test_a_piece_at_the_area_limit_is_kept(self):
+        hand = hand_shape()
+        small = hand.copy()
+        small[300:315, 20:70] = True    # 750 px = 0.33 %: below 0.5 %, dropped
+        small[200:222, 20:100] = True   # 1760 px = 0.76 %: kept
+        capture = capture_shape([small] * 10)
+        self.assertFalse(capture.mask[307, 45])
+        self.assertTrue(capture.mask[211, 60])
+
     def test_a_steady_shape_is_captured(self):
         shape = hand_shape()
         capture = capture_shape([shape] * 10)

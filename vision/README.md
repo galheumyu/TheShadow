@@ -116,8 +116,8 @@ Vision -> Godot:
 ### Recording a shape (F / S in the game)
 
 Godot -> vision: `{"type": "capture_shape", "request_id": 4}`. Vision votes over its last
-~10 shadow frames (`shape_capture.py`: majority vote, edge smoothing, largest piece only,
-tiny holes filled) and answers:
+~10 shadow frames (`shape_capture.py`: majority vote, edge smoothing, every piece of at least
+0.5 % of the image kept, tiny holes filled) and answers:
 ```json
 {"type": "shape_capture", "request_id": 4, "ok": true, "error": "", "w": 640, "h": 360,
  "stability": 0.97, "mask_png_b64": "<base64 PNG, shape dark on light>"}

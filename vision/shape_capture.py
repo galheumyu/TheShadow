@@ -6,7 +6,8 @@ frames into one clean mask:
     vote      a pixel is shape if it is shadow in more than half of the frames, so a flicker
               or a hand that wobbles for a frame or two does not leave marks
     smooth    blur + threshold removes the staircase edges of the camera pixels
-    largest   keep the biggest connected piece (drops background speckle, keeps the hand)
+    pieces    keep every connected piece that covers at least MIN_AREA_FRACTION of the image
+              (two hands are two pieces; only background speckle is dropped)
     holes     fill tiny enclosed holes (noise); real holes such as an "OK" ring stay
 
 Everything works at the full working resolution and nothing is dilated: the shadow that is
@@ -57,13 +58,14 @@ def stability(frames: Sequence[np.ndarray], voted: np.ndarray) -> float:
     return float(np.mean(scores))
 
 
-def largest_component(mask: np.ndarray) -> np.ndarray:
+def drop_small_pieces(mask: np.ndarray, min_area: float) -> np.ndarray:
+    """Keep the connected pieces with at least min_area pixels, drop the rest."""
     count, labels, stats, _ = cv2.connectedComponentsWithStats(
         mask.astype(np.uint8), connectivity=8)
-    if count <= 1:
+    keep = [i for i in range(1, count) if stats[i, cv2.CC_STAT_AREA] >= min_area]
+    if not keep:
         return np.zeros_like(mask, dtype=bool)
-    best = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    return labels == best
+    return np.isin(labels, keep)
 
 
 def fill_small_holes(mask: np.ndarray, max_area: float) -> np.ndarray:
@@ -83,11 +85,11 @@ def fill_small_holes(mask: np.ndarray, max_area: float) -> np.ndarray:
 
 
 def clean_shape(mask: np.ndarray) -> np.ndarray:
-    """Smooth the edge, keep the largest piece, fill noise holes. Same size in, same size out."""
+    """Smooth the edge, drop small pieces, fill noise holes. Same size in, same size out."""
     h, w = mask.shape
     sigma = SMOOTH_SIGMA_FRACTION * w
     smooth = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), sigma) >= 0.5
-    smooth = largest_component(smooth)
+    smooth = drop_small_pieces(smooth, MIN_AREA_FRACTION * h * w)
     return fill_small_holes(smooth, MIN_HOLE_FRACTION * h * w)
 
 
