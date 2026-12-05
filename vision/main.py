@@ -17,6 +17,7 @@ import sys
 from typing import Optional, Tuple
 
 import cv2
+import numpy as np
 
 from .calibration import Calibration, calibrate
 from .config import Config
@@ -85,8 +86,22 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.threshold is not None:
         cfg.threshold = args.threshold
 
-    source = build_source(args.source, cfg, args.synthetic_shadow, args.synthetic_shift,
-                          args.size)
+    cameras = []
+    starting_camera = None
+    camera_index = None
+    if args.show and args.source.split(":", 1)[0] == "webcam":
+        from cv2_enumerate_cameras import enumerate_cameras
+
+        camera_index = int(args.source.partition(":")[2] or "0")
+        backend = cv2.CAP_MSMF if sys.platform == "win32" else cv2.CAP_ANY
+        cameras = list(enumerate_cameras(backend))
+        starting_camera = next((camera for camera in cameras if camera.index == camera_index), None)
+        if starting_camera is not None:
+            backend = starting_camera.backend
+        source = WebcamSource(camera_index, args.size, allow_unavailable=True, backend=backend)
+    else:
+        source = build_source(args.source, cfg, args.synthetic_shadow, args.synthetic_shift,
+                              args.size)
     calib: Optional[Calibration] = None
     if args.session_calibration:
         log.info("Waiting for in-game calibration")
@@ -112,8 +127,9 @@ def cmd_run(args: argparse.Namespace) -> int:
              transport.listen_port, cfg.godot_addr[0], cfg.godot_addr[1])
 
     on_step = None
+    camera_picker = None
     if args.show:
-        window = "vision debug (q = quit)"
+        window = "Shadow preview (O: cameras, Q: quit)" if camera_index is not None else "vision debug (q = quit)"
         cv2.namedWindow(window)
         cv2.createTrackbar("threshold", window, segmenter.threshold, 255,
                            lambda v: setattr(segmenter, "threshold", v))
@@ -121,18 +137,76 @@ def cmd_run(args: argparse.Namespace) -> int:
         preview = CameraPreview(pipeline, lambda image: cv2.imshow(window, image))
         cv2.setMouseCallback(window, preview.on_mouse)
 
+        selected_camera = starting_camera
+        if camera_index is not None:
+            import tkinter as tk
+            from tkinter import ttk
+
+            idle_image = np.zeros((360, 640, 3), dtype=np.uint8)
+            camera_picker = tk.Tk()
+            camera_picker.title("Shadow camera")
+            camera_picker.protocol("WM_DELETE_WINDOW", camera_picker.withdraw)
+            row = ttk.Frame(camera_picker, padding=12)
+            row.pack()
+            ttk.Label(row, text="Camera").pack(anchor="w", pady=(0, 5))
+            names = [camera.name for camera in cameras]
+            choices = ttk.Combobox(row, state="readonly", width=42, values=[
+                f"{camera.name} ({camera.index})" if names.count(camera.name) > 1 else camera.name
+                for camera in cameras
+            ])
+            choices.pack(fill="x")
+            if starting_camera is not None:
+                choices.current(cameras.index(starting_camera))
+            else:
+                choices.set("Choose a camera" if cameras else "No cameras found")
+
         def on_step(out):
+            nonlocal selected_camera, preview
+            if camera_picker is not None:
+                camera_picker.update()
+                choice = choices.current()
+                if choice >= 0 and cameras[choice] is not selected_camera:
+                    selected_camera = cameras[choice]
+                    index = selected_camera.index
+                    pipeline.source.close()
+                    pipeline.source = WebcamSource(index, args.size, allow_unavailable=True,
+                                                   backend=selected_camera.backend)
+                    # Keep each camera's calibration separate.
+                    path = args.calibration
+                    if index != camera_index:
+                        stem, extension = os.path.splitext(path)
+                        path = f"{stem}.camera-{index}{extension}"
+                    pipeline.calibration_path = None if args.session_calibration else path
+                    pipeline.calibration = None
+                    if pipeline.calibration_path and os.path.exists(path):
+                        pipeline.calibration = Calibration.load(path)
+                    pipeline.tracker.reset()
+                    pipeline.camera_frame = None
+                    preview = CameraPreview(pipeline, lambda image: cv2.imshow(window, image))
+                    cv2.setMouseCallback(window, preview.on_mouse)
+
             if pipeline.camera_frame is not None:
                 cv2.imshow(window, preview.render(pipeline.camera_frame, out))
-            return cv2.waitKey(1) & 0xFF != ord("q")
+            elif camera_picker is not None:
+                image = idle_image.copy()
+                cv2.putText(image, "No camera image. Choose a device in Shadow camera.",
+                            (15, 45), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+                cv2.imshow(window, image)
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord("o") and camera_picker is not None:
+                camera_picker.deiconify()
+                camera_picker.lift()
+            return key != ord("q")
 
     try:
         pipeline.run(on_step=on_step)
     except KeyboardInterrupt:
         pass
     finally:
-        source.close()
+        pipeline.source.close()
         transport.close()
+        if camera_picker is not None:
+            camera_picker.destroy()
         if args.show:
             cv2.destroyAllWindows()
     return 0

@@ -59,6 +59,10 @@ func _exit_tree() -> void:
 
 
 func _start_vision() -> void:
+	if OS.get_name() == "Windows":
+		_start_vision_windows()
+		return
+
 	# Runs the repo's .venv interpreter from the project folder; the process log ends up
 	# in user://vision.log.
 	var dir := ProjectSettings.globalize_path("res://")
@@ -72,6 +76,26 @@ func _start_vision() -> void:
 	var cmd := 'cd "%s" && exec "%s" %s >> "%s" 2>&1' % [
 		dir, python, args, ProjectSettings.globalize_path("user://vision.log")]
 	_vision_pid = OS.create_process("/bin/sh", ["-c", cmd])
+	if _vision_pid <= 0:
+		push_warning("VisionLink: could not start the vision process")
+
+func _start_vision_windows() -> void:
+	var dir := ProjectSettings.globalize_path("res://")
+	var python := dir.path_join(".venv/Scripts/python.exe")
+	if not FileAccess.file_exists(python):
+		python = dir.path_join("HandTracking/.venv/Scripts/python.exe")
+	if not FileAccess.file_exists(python):
+		push_warning("VisionLink: no Windows Python environment found for vision")
+		return
+
+	# Start Python directly so Godot can stop it with the game.
+	var bootstrap := "import os, runpy, sys; os.chdir(sys.argv.pop(1)); sys.stdout = sys.stderr = open(sys.argv.pop(1), 'w', encoding='utf-8', buffering=1); runpy.run_module('vision.main', run_name='__main__')"
+	var args := PackedStringArray(["-c", bootstrap, dir, ProjectSettings.globalize_path("user://vision.log"),
+		"run", "--source", vision_source, "--size", vision_size,
+		"--listen", "127.0.0.1:%d" % vision_port, "--godot", "127.0.0.1:%d" % listen_port])
+	if show_debug_window:
+		args.append("--show")
+	_vision_pid = OS.create_process(python, args)
 	if _vision_pid <= 0:
 		push_warning("VisionLink: could not start the vision process")
 

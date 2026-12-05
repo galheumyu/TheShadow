@@ -327,7 +327,7 @@ func _update_hud() -> void:
 	match _state:
 		GameState.INTRO:
 			_message_label.text = "Match your shadow to the glowing shape"
-			_prompt_label.text = "Press ENTER to begin  |  SPACE = simulate  |  C = recalibrate"
+			_prompt_label.text = "Press ENTER to begin  |  SPACE = simulate"
 			_timer_label.text = ""
 		GameState.PLAYING:
 			_message_label.text = "Hold your shadow in the shape" if _match_held else "Move your shadow into the shape"
@@ -347,6 +347,7 @@ func _update_hud() -> void:
 
 	if Time.get_ticks_msec() < _status_until:
 		_prompt_label.text = _status_text
+	_prompt_label.text += "  |  C = recalibrate"
 
 
 func _update_particle_feedback() -> void:
