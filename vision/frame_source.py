@@ -22,10 +22,14 @@ class FrameSource(ABC):
 
 class WebcamSource(FrameSource):
     def __init__(self, index: int = 0, size: Optional[Tuple[int, int]] = None,
-                 exposure: Optional[float] = None):
-        self._cap = cv2.VideoCapture(index)
+                 exposure: Optional[float] = None, allow_unavailable: bool = False,
+                 backend: int = cv2.CAP_ANY):
+        self._cap = cv2.VideoCapture(index, backend)
         if not self._cap.isOpened():
-            raise RuntimeError("could not open camera %d" % index)
+            if not allow_unavailable:
+                self._cap.release()
+                raise RuntimeError("could not open camera %d" % index)
+            return
         if size is not None:
             self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
             self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
