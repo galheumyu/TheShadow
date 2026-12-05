@@ -1,7 +1,10 @@
 shader_type particles;
+// Custom process already integrates VELOCITY into TRANSFORM; without this Godot
+// also applies VELOCITY before process() (~2x speed, looks like a center suck).
+render_mode disable_velocity;
 
 // Single stable rim (return-only when lost — no per-frame binary snap flash).
-// Wall: curl in body; near-edge wall draw-hidden; shadow stir only deep wall (no fly-to-hole).
+// Wall: curl in body; hole entry → silent wall respawn (no eject); near-edge draw-hidden.
 // Soft masks are binarized in GDScript. match_score is color-only.
 
 uniform sampler2D hole_mask : filter_nearest, repeat_disable;
@@ -21,15 +24,13 @@ uniform float turb_scale : hint_range(0.1, 8.0) = 1.35;
 uniform float turb_time_scale : hint_range(0.0, 2.0) = 0.2;
 uniform float flow_blend : hint_range(0.0, 10.0) = 1.0;
 
-uniform float hole_push_strength : hint_range(0.0, 30.0) = 16.0;
 uniform float hole_keep_threshold : hint_range(0.0, 1.0) = 0.55;
-uniform float hole_project_strength : hint_range(0.0, 4.0) = 1.6;
 // Kept for compatibility; force pile-up disabled (0). Edge wall is draw-hidden instead.
 uniform float wall_edge_clearance : hint_range(0.0, 40.0) = 0.0;
 uniform float wall_edge_start : hint_range(0.0, 20.0) = 0.6;
 uniform float wall_edge_end : hint_range(0.0, 40.0) = 5.0;
 
-uniform float rim_birth_chance : hint_range(0.0, 1.0) = 0.35;
+uniform float rim_birth_chance : hint_range(0.0, 1.0) = 0.42;
 uniform float rim_project : hint_range(0.0, 4.0) = 0.9;
 uniform float rim_spring : hint_range(0.0, 40.0) = 2.0;
 uniform float rim_fv_strength : hint_range(0.0, 20.0) = 1.2;
@@ -127,26 +128,104 @@ float on_hole_edge(vec2 uv) {
 	return (1.0 - step(0.5, mn)) * step(0.5, mx);
 }
 
-// Re-seat rim only when lost — avoids per-frame binary snap flash.
+// Place a rim on the wall side of the silhouette along a ray (binary search).
+// No walking across the field — avoids the old "suck toward center" look.
+vec2 reseat_rim_from_ray(vec2 pos) {
+	vec2 base_dir = length(pos) > 1e-4 ? normalize(pos) : vec2(1.0, 0.0);
+	float r_out = length(wall_half_extents) * 0.98;
+
+	for (int attempt = 0; attempt < 4; attempt++) {
+		float rot = float(attempt) * 0.78539816339; // 45°
+		float c = cos(rot);
+		float s = sin(rot);
+		vec2 dir2 = vec2(base_dir.x * c - base_dir.y * s, base_dir.x * s + base_dir.y * c);
+
+		// Skip rays that never cross the hole (e.g. moon gaps).
+		bool hit_hole = false;
+		for (int k = 0; k < 8; k++) {
+			float r = r_out * (1.0 - float(k) / 7.0);
+			if (mask_at(world_to_uv(dir2 * r)) < hole_keep_threshold) {
+				hit_hole = true;
+				break;
+			}
+		}
+		if (!hit_hole) {
+			continue;
+		}
+
+		// r_lo in hole, r_hi on wall; converge to the wall-side boundary.
+		float r_lo = 0.0;
+		float r_hi = r_out;
+		for (int i = 0; i < 16; i++) {
+			float r_mid = 0.5 * (r_lo + r_hi);
+			if (mask_at(world_to_uv(dir2 * r_mid)) >= hole_keep_threshold) {
+				r_hi = r_mid;
+			} else {
+				r_lo = r_mid;
+			}
+		}
+
+		vec2 p = dir2 * r_hi;
+		// Sit on the wall side of the contour so on_hole_edge stays true.
+		p = snap_to_edge(p, 1.0);
+		p = snap_to_edge(p, 0.0);
+		vec2 uv = world_to_uv(p);
+		if (on_hole_edge(uv) > 0.5 && mask_at(uv) >= hole_keep_threshold) {
+			return p;
+		}
+		vec2 g = mask_gradient(uv);
+		if (length(g) > 1e-4) {
+			p += normalize(g) * rim_wall_bias;
+		}
+		return p;
+	}
+
+	// Last resort: snap inward from outside along the original direction.
+	vec2 p = base_dir * r_out;
+	for (int s2 = 0; s2 < 8; s2++) {
+		p = snap_to_edge(p, 0.0);
+	}
+	return snap_to_edge(p, 1.0);
+}
+
 vec2 keep_rim_on_edge(vec2 pos) {
+	vec2 uv0 = world_to_uv(pos);
+	float m0 = mask_at(uv0);
+	float on0 = on_hole_edge(uv0);
+	if (on0 > 0.5 && m0 >= hole_keep_threshold) {
+		return pos;
+	}
+
+	vec2 grad0 = mask_gradient(uv0);
+	float g0 = length(grad0);
+	// Far from the contour: one-shot reseat onto the edge (no field walk).
+	if (g0 <= 1e-3) {
+		return reseat_rim_from_ray(pos);
+	}
+
+	// Near the contour: tiny return steps only.
 	for (int i = 0; i < 4; i++) {
 		vec2 uv = world_to_uv(pos);
 		float m = mask_at(uv);
 		float on_edge = on_hole_edge(uv);
 		if (on_edge > 0.5 && m >= hole_keep_threshold) {
-			break;
+			return pos;
 		}
 		vec2 radial = length(pos) > 1e-4 ? normalize(pos) : vec2(1.0, 0.0);
 		vec2 grad = mask_gradient(uv);
 		float g = length(grad);
 		vec2 n = g > 1e-4 ? grad / g : radial;
 		if (m < hole_keep_threshold) {
-			// Inside hole → step out onto the wall side of the edge.
 			pos += n * rim_return_step;
 		} else {
-			// Deep wall → toward hole (-n when gradient exists, else -radial).
 			pos -= n * rim_return_step;
 		}
+	}
+
+	// Still not seated after local steps — snap once instead of walking farther.
+	vec2 uv1 = world_to_uv(pos);
+	if (!(on_hole_edge(uv1) > 0.5 && mask_at(uv1) >= hole_keep_threshold)) {
+		return reseat_rim_from_ray(pos);
 	}
 	return pos;
 }
@@ -173,6 +252,37 @@ vec2 curl_flow(vec2 p, float t) {
 	return vec2(ddy, -ddx) * turb_strength;
 }
 
+// Place a wall-body particle in deep wall with normal crawl speed (birth + silent hole respawn).
+void place_wall_body(inout uint seed, out vec3 out_pos, out vec3 out_vel) {
+	bool found = false;
+	ivec2 sz = textureSize(hole_mask, 0);
+	vec2 texel = 1.0 / max(vec2(sz), vec2(1.0));
+	out_pos = vec3(0.0);
+	for (int i = 0; i < 32; i++) {
+		out_pos.x = (next_rand(seed) * 2.0 - 1.0) * wall_half_extents.x;
+		out_pos.y = (next_rand(seed) * 2.0 - 1.0) * wall_half_extents.y;
+		out_pos.z = 0.0;
+		vec2 u = world_to_uv(out_pos.xy);
+		float here = mask_at(u);
+		float ring = mask_at(u + vec2(texel.x, 0.0))
+			* mask_at(u - vec2(texel.x, 0.0))
+			* mask_at(u + vec2(0.0, texel.y))
+			* mask_at(u - vec2(0.0, texel.y));
+		if (here > 0.5 && ring > 0.5) {
+			found = true;
+			break;
+		}
+	}
+	if (!found) {
+		float ang = next_rand(seed) * TAU;
+		float rad = min(wall_half_extents.x, wall_half_extents.y) * 0.88;
+		out_pos = vec3(cos(ang) * rad, sin(ang) * rad, 0.0);
+	}
+	float speed = mix(base_speed_min, base_speed_max, next_rand(seed));
+	float ang0 = next_rand(seed) * TAU;
+	out_vel = vec3(cos(ang0) * speed, sin(ang0) * speed, 0.0);
+}
+
 void make_birth(
 	uint seed_in,
 	uint index_in,
@@ -191,50 +301,20 @@ void make_birth(
 	if (next_rand(seed) < rim_birth_chance) {
 		out_role = 1.0;
 		out_dir = next_rand(seed) < 0.5 ? 1.0 : -1.0;
-		// Ray from outside → edge so triangle/square silhouettes stay sharp (not a leftover circle).
+		// Seed an angle, then binary-search onto the real silhouette (works for non-circles).
 		float ang = fract((float(index_in) + 0.5) * 0.6180339887) * TAU;
 		vec2 dir2 = vec2(cos(ang), sin(ang));
-		float rad_out = length(wall_half_extents) * 0.98;
-		vec2 p = dir2 * rad_out;
-		for (int s = 0; s < 6; s++) {
-			p = snap_to_edge(p, 0.0);
-		}
-		p = snap_to_edge(p, 1.0);
+		vec2 p = reseat_rim_from_ray(dir2 * length(wall_half_extents) * 0.98);
 		vec2 g0 = mask_gradient(world_to_uv(p));
 		float glen = length(g0);
 		vec2 tt = glen > 1e-4 ? normalize(vec2(-g0.y, g0.x)) : vec2(1.0, 0.0);
 		p += tt * (fract(float(index_in) * 0.3819660112) - 0.5) * 0.08;
-		p = snap_to_edge(p, 0.0);
+		p = keep_rim_on_edge(p);
 		out_pos = vec3(p.x, p.y, 0.0);
 		out_vel = vec3(tt * rim_tangent_speed * out_dir, 0.0);
 	} else {
 		// Wall births only in interior wall (all neighbors wall) — leave the edge to rim.
-		bool found = false;
-		ivec2 sz = textureSize(hole_mask, 0);
-		vec2 texel = 1.0 / max(vec2(sz), vec2(1.0));
-		for (int i = 0; i < 32; i++) {
-			out_pos.x = (next_rand(seed) * 2.0 - 1.0) * wall_half_extents.x;
-			out_pos.y = (next_rand(seed) * 2.0 - 1.0) * wall_half_extents.y;
-			out_pos.z = 0.0;
-			vec2 u = world_to_uv(out_pos.xy);
-			float here = mask_at(u);
-			float ring = mask_at(u + vec2(texel.x, 0.0))
-				* mask_at(u - vec2(texel.x, 0.0))
-				* mask_at(u + vec2(0.0, texel.y))
-				* mask_at(u - vec2(0.0, texel.y));
-			if (here > 0.5 && ring > 0.5) {
-				found = true;
-				break;
-			}
-		}
-		if (!found) {
-			float ang = next_rand(seed) * TAU;
-			float rad = min(wall_half_extents.x, wall_half_extents.y) * 0.88;
-			out_pos = vec3(cos(ang) * rad, sin(ang) * rad, 0.0);
-		}
-		float speed = mix(base_speed_min, base_speed_max, next_rand(seed));
-		float ang0 = next_rand(seed) * TAU;
-		out_vel = vec3(cos(ang0) * speed, sin(ang0) * speed, 0.0);
+		place_wall_body(seed, out_pos, out_vel);
 	}
 
 	out_scale = mix(scale_min, scale_max, next_rand(seed));
@@ -332,8 +412,6 @@ void process() {
 
 			pos.xy += vel * DELTA;
 			pos.xy = keep_rim_on_edge(pos.xy);
-			// One more settle if still lost (triangle tips / large steps).
-			pos.xy = keep_rim_on_edge(pos.xy);
 			pos.z = 0.0;
 
 			vec2 uv2 = world_to_uv(pos.xy);
@@ -344,6 +422,14 @@ void process() {
 			float on2 = on_hole_edge(uv2);
 			vel = t2 * rim_tangent_speed * dir * on2;
 			vel -= n2 * dot(vel, n2);
+		} else if (m < hole_keep_threshold) {
+			// Inside hole: silent respawn onto deep wall (draw already hides hole; no eject streak).
+			uint seed = uint(INDEX) * 747796405u + RANDOM_SEED + 2891336453u + uint(TIME * 1000.0) + 17u;
+			vec3 new_pos;
+			vec3 new_vel;
+			place_wall_body(seed, new_pos, new_vel);
+			pos = new_pos;
+			vel = new_vel.xy;
 		} else {
 			// Wall body: curl in place. No clearance pile-up. No suck to dilated shadow ring.
 			float edge_w = smoothstep(wall_edge_start, wall_edge_end, g);
@@ -365,9 +451,6 @@ void process() {
 			float blend = 1.0 - exp(-flow_blend * DELTA);
 			vel = mix(vel, flow, blend * far_field);
 
-			if (m < hole_keep_threshold) {
-				vel += n * (hole_keep_threshold - m + 0.45) * hole_push_strength * DELTA;
-			}
 			vel += n * wall_edge_clearance * edge_w * DELTA;
 
 			vel -= n * min(dot(vel, n), 0.0);
@@ -376,7 +459,6 @@ void process() {
 			// Shadow: light stir of deep outer wall only. Attracting to the 0.5 shadow isolevel
 			// around a hole-filling body was the "fly to center" look — disable near the hole.
 			float shadow_guard = smoothstep(shadow_guard_lo, shadow_guard_hi, m) * far_field * deep;
-			float s_here = shadow_at(uv);
 			vec2 s_diff = vec2(
 				shadow_at(uv + vec2(shadow_band, 0.0)) - shadow_at(uv - vec2(shadow_band, 0.0)),
 				shadow_at(uv + vec2(0.0, shadow_band)) - shadow_at(uv - vec2(0.0, shadow_band))
@@ -401,15 +483,14 @@ void process() {
 			pos.xy += vel * DELTA;
 			pos.z = 0.0;
 
-			vec2 uv2 = world_to_uv(pos.xy);
-			float m2 = mask_at(uv2);
-			vec2 grad2 = mask_gradient(uv2);
-			float g2 = length(grad2);
-			vec2 n2 = g2 > 1e-4 ? grad2 / g2 : n;
-			if (m2 < hole_keep_threshold) {
-				pos.xy += n2 * (hole_keep_threshold - m2 + 0.35) * hole_project_strength;
-				float into2 = min(dot(vel, n2), 0.0);
-				vel -= into2 * n2;
+			// Stepped into the hole this frame → silent respawn (same as above).
+			if (mask_at(world_to_uv(pos.xy)) < hole_keep_threshold) {
+				uint seed = uint(INDEX) * 747796405u + RANDOM_SEED + 2891336453u + uint(TIME * 1000.0) + 31u;
+				vec3 new_pos;
+				vec3 new_vel;
+				place_wall_body(seed, new_pos, new_vel);
+				pos = new_pos;
+				vel = new_vel.xy;
 			}
 		}
 
