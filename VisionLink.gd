@@ -24,6 +24,9 @@ class_name VisionLink
 
 signal score_received(iou: float, matched: bool)
 signal calibration_finished(ok: bool, error: String)
+## Answers to request_shape_capture(); request_id is the one that was passed in.
+signal shape_captured(request_id: int, image: Image, stability: float)
+signal shape_capture_failed(request_id: int, error: String)
 
 var iou := 0.0
 var matched := false
@@ -82,6 +85,15 @@ func request_calibration() -> void:
 	_socket.put_packet(JSON.stringify({"type": "calibrate", "pattern": "board_v1"}).to_utf8_buffer())
 
 
+## Ask vision for the shape the player is making right now. Vision votes over its last
+## ~10 shadow frames and answers with shape_captured or shape_capture_failed.
+## The image is in screen orientation (row 0 at the top), shape black on white, full
+## resolution and not grown, unlike shadow_texture which is only meant for drawing.
+func request_shape_capture(request_id: int) -> void:
+	_socket.set_dest_address(vision_host, vision_port)
+	_socket.put_packet(JSON.stringify({"type": "capture_shape", "request_id": request_id}).to_utf8_buffer())
+
+
 func _process(delta: float) -> void:
 	_receive()
 	_resend(delta)
@@ -125,6 +137,8 @@ func _receive() -> void:
 				_acked = true
 		elif msg.get("type") == "calibrate_ack":
 			calibration_finished.emit(bool(msg.get("ok", false)), str(msg.get("error", "")))
+		elif msg.get("type") == "shape_capture":
+			_apply_shape_capture(msg)
 		elif msg.get("type") == "match":
 			_apply_match(msg)
 
@@ -147,6 +161,19 @@ func _apply_match(msg: Dictionary) -> void:
 		texture.update(image)
 	else:
 		shadow_texture = ImageTexture.create_from_image(image)
+
+
+func _apply_shape_capture(msg: Dictionary) -> void:
+	var request_id := int(msg.get("request_id", -1))
+	if not bool(msg.get("ok", false)):
+		shape_capture_failed.emit(request_id, str(msg.get("error", "unknown error")))
+		return
+	var image := Image.new()
+	var png := Marshalls.base64_to_raw(str(msg.get("mask_png_b64", "")))
+	if image.load_png_from_buffer(png) != OK:
+		shape_capture_failed.emit(request_id, "could not decode the shape image")
+		return
+	shape_captured.emit(request_id, image, float(msg.get("stability", 0.0)))
 
 
 func _resend(delta: float) -> void:

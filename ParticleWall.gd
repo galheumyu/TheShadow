@@ -42,6 +42,10 @@ func _ready() -> void:
 	_link.calibration_finished.connect(_on_calibration_finished)
 	_collect_image_masks()
 	_build_hud()
+	# F = record the shape the player is holding, S = save it to the shape library.
+	var shape_recorder := ShapeRecorder.new()
+	shape_recorder.setup(_link)
+	add_child(shape_recorder)
 	_apply_target_shape()
 	_update_hud()
 

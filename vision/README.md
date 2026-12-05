@@ -113,6 +113,27 @@ Vision -> Godot:
   (`MATCH_HOLD_DURATION` in `ParticleWall.gd`), driven by `matched` (SPACE still works as a
   manual override for testing without a camera).
 
+### Recording a shape (F / S in the game)
+
+Godot -> vision: `{"type": "capture_shape", "request_id": 4}`. Vision votes over its last
+~10 shadow frames (`shape_capture.py`: majority vote, edge smoothing, largest piece only,
+tiny holes filled) and answers:
+```json
+{"type": "shape_capture", "request_id": 4, "ok": true, "error": "", "w": 640, "h": 360,
+ "stability": 0.97, "mask_png_b64": "<base64 PNG, shape dark on light>"}
+```
+- Unlike `shadow_png_b64` this is the full working resolution and **not** grown, so a
+  recorded shape is not too fat. It is in screen orientation (row 0 at the top).
+- `stability` is how well the voted frames agreed (1.0 = identical); low means the hand moved.
+- On failure `ok` is false and `error` says why ("no shadow in view", "only 0 recent
+  frames; ...", ...). Shadows are collected whenever the camera is calibrated, with or
+  without a target.
+- The arm is part of the shadow, so it is part of the shape. The segmenter ignores
+  `border_margin` pixels along the edge, so a forearm reaching the edge is cut there.
+
+In Godot, `ShapeRecorder.gd` does the keys: F records and freezes the outline (F again drops
+it), S saves a PNG to `res://HoleMask/captured/`. See the header of that file.
+
 ## Layout
 
 | File | Job |
@@ -121,6 +142,7 @@ Vision -> Godot:
 | `calibration.py` | find the 4 corners (color / auto / manual), homography, save/load |
 | `segmenter.py` | dark pixels = shadow, then morphology |
 | `matcher.py` | IoU, coverage, overflow; EMA + hysteresis |
+| `shape_capture.py` | record-shape: vote over recent frames, clean up the mask |
 | `protocol.py`, `transport.py` | messages and UDP |
 | `pipeline.py` | one `step()` per camera frame |
 | `main.py` | CLI (`calibrate`, `run`) |

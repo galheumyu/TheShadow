@@ -13,8 +13,10 @@ import numpy as np
 from .calibration import Calibration, find_board_corners, find_corners_auto_color
 from .frame_source import FrameSource
 from .matcher import MatchTracker, compute_scores
-from .protocol import make_ack, make_calibrate_ack, make_match, parse_set_target
+from .protocol import (make_ack, make_calibrate_ack, make_match, make_shape_capture,
+                       make_shape_capture_error, parse_capture_shape, parse_set_target)
 from .segmenter import ShadowSegmenter
+from .shape_capture import CAPTURE_FRAMES, CAPTURE_MAX_AGE, capture_shape
 from .transport import UdpTransport
 
 log = logging.getLogger(__name__)
@@ -53,6 +55,8 @@ class VisionPipeline:
         self._corner_samples = deque()
         self._use_board = False
         self._detections = 0
+        # Newest raw shadow masks with their time, for the record-shape vote.
+        self._recent_shadows = deque(maxlen=CAPTURE_FRAMES)
         self._last_log = 0.0
         # Watchdog: once Godot has sent a heartbeat, exit when it stops. Killing the
         # process from Godot only works on a graceful quit.
@@ -69,6 +73,8 @@ class VisionPipeline:
                 self._heartbeat_seen = True
             elif kind == "set_target":
                 self._handle_set_target(msg)
+            elif kind == "capture_shape":
+                self._handle_capture_shape(msg)
             elif kind == "calibrate":
                 inset = msg.get("inset", 0.0)
                 if not isinstance(inset, (int, float)) or not 0 <= inset < 0.5:
@@ -107,6 +113,21 @@ class VisionPipeline:
         self.tracker.reset()
         self.transport.send(make_ack(target_id, True))
         log.info("target %d set (%d shape pixels)", target_id, int(mask.sum()))
+
+    def _handle_capture_shape(self, msg: dict) -> None:
+        """Vote over the newest shadow frames and send the cleaned shape back."""
+        request_id = parse_capture_shape(msg)
+        now = time.monotonic()
+        frames = [shadow for t, shadow in self._recent_shadows if now - t <= CAPTURE_MAX_AGE]
+        try:
+            capture = capture_shape(frames)
+            reply = make_shape_capture(request_id, capture.mask, capture.stability)
+            log.info("shape captured from %d frames (stability %.2f, %d shape pixels)",
+                     capture.frames, capture.stability, int(capture.mask.sum()))
+        except ValueError as exc:       # CaptureError is a ValueError
+            log.warning("shape capture failed: %s", exc)
+            reply = make_shape_capture_error(request_id, str(exc))
+        self.transport.send(reply)
 
     def _try_calibrate(self, frame: np.ndarray) -> None:
         """Calibrate from a camera frame showing the coloured screen, or give up.
@@ -156,6 +177,7 @@ class VisionPipeline:
     def apply_calibration(self, calibration: Calibration) -> None:
         self.calibration = calibration
         self.tracker.reset()
+        self._recent_shadows.clear()     # shadows from the old calibration are in other coordinates
         if self.calibration_path:
             try:
                 calibration.save(self.calibration_path)
@@ -180,18 +202,22 @@ class VisionPipeline:
         self.frame_id += 1
         t = time.monotonic() - self._t0
 
-        valid = (self.calibration is not None and self.calibration.matches_frame(frame)
-                 and self.target_mask is not None)
+        calibrated = self.calibration is not None and self.calibration.matches_frame(frame)
+        screen = shadow = None
+        if calibrated:
+            screen = self.calibration.warp(frame, self.work_size)
+            shadow = self.segmenter.segment(screen)
+            # Kept even without a target, so a shape can be recorded at any time.
+            self._recent_shadows.append((time.monotonic(), shadow))
+        valid = calibrated and self.target_mask is not None
         if not valid:
-            if self.calibration is not None and not self.calibration.matches_frame(frame):
+            if self.calibration is not None and not calibrated:
                 log.warning("camera resolution changed since calibration; recalibrate")
             result = make_match(self.target_id, self.frame_id, t, 0.0, 0.0, 0.0, 0.0,
                                 False, False)
             self.transport.send(result)
             return StepResult(result, None, None)
 
-        screen = self.calibration.warp(frame, self.work_size)
-        shadow = self.segmenter.segment(screen)
         scores = compute_scores(shadow, self.target_mask)
         now = time.monotonic()
         if now - self._last_log > 2.0:

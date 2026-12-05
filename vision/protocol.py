@@ -17,6 +17,9 @@ Godot -> vision
             shape = dark (< 128), background = light.
         w/h must equal the decoded image size. Send once per round; resend until a
         target_ack arrives (UDP can drop packets).
+    capture_shape {"type": "capture_shape", "request_id": int}
+        Record the shape the player is making: vision votes over its last ~10 shadow frames
+        (shape_capture.py) and answers with one shape_capture. Used by the record-shape key.
 
 vision -> Godot
     calibrate_ack {"type": "calibrate_ack", "ok": bool, "error": str}
@@ -37,6 +40,14 @@ vision -> Godot
         Godot reads the alpha as a mask: Image.load_png_from_buffer() + ImageTexture, then
         the particle shader pulls particles onto its contour.
         It is missing when valid is false.
+    shape_capture {"type": "shape_capture", "request_id": int, "ok": bool, "error": str,
+                   "w": int, "h": int, "stability": float, "mask_png_b64": str}
+        Reply to capture_shape. On success the mask is the cleaned shape in *projected screen
+        coordinates* (row 0 at the top), full working resolution, not dilated, as a PNG with
+        the shape dark on a light background (the same convention as set_target). w/h may be
+        smaller than the working size if the PNG would not fit in one datagram.
+        stability is 0..1: how well the voted frames agreed (low = the hand was moving).
+        On failure ok is false and error says why; the mask fields are absent.
 """
 from __future__ import annotations
 
@@ -54,6 +65,7 @@ SHADOW_MAX_SIZE = (320, 180)   # sent shadow is downscaled to this: a full-size 
 SHADOW_SIZES = ((320, 180), (160, 90))   # tried in order until the message fits
 SHADOW_DILATE_PX = 2      # small grow so outline stays visible; large dilate made a
                           # ring around the hole that sucked far-wall particles inward
+CAPTURE_SCALES = (1.0, 0.75, 0.5)   # a recorded shape is sent at full size unless it will not fit
 SAFE_DATAGRAM = 8000      # some setups drop UDP datagrams well below the 64 KB limit
                           # (this machine: anything over ~9 KB fails with EMSGSIZE)
 
@@ -72,10 +84,14 @@ def decode_message(data: bytes) -> Dict[str, Any]:
     return msg
 
 
-def mask_to_png_b64(shape_mask: np.ndarray) -> str:
-    """Bool mask (True = shape) -> base64 PNG using the Godot convention (shape dark)."""
+def mask_to_png_b64(shape_mask: np.ndarray, compression: Optional[int] = None) -> str:
+    """Bool mask (True = shape) -> base64 PNG using the Godot convention (shape dark).
+
+    compression is the PNG level 0-9 (OpenCV's default is low); higher is smaller and slower.
+    """
     gray = np.where(np.asarray(shape_mask, dtype=bool), 0, 255).astype(np.uint8)
-    ok, buf = cv2.imencode(".png", gray)
+    params = [] if compression is None else [cv2.IMWRITE_PNG_COMPRESSION, int(compression)]
+    ok, buf = cv2.imencode(".png", gray, params)
     if not ok:
         raise ValueError("PNG encoding failed")
     return base64.b64encode(buf.tobytes()).decode("ascii")
@@ -194,3 +210,44 @@ def make_match(target_id: Optional[int], frame_id: int, t: float, iou: float, io
         else:
             msg.pop("shadow_png_b64", None)
     return msg
+
+
+def parse_capture_shape(msg: Dict[str, Any]) -> int:
+    """Return the request_id of a capture_shape message (0 if it has none)."""
+    try:
+        return int(msg.get("request_id", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def make_shape_capture(request_id: int, mask: np.ndarray, stability: float) -> Dict[str, Any]:
+    """A successful shape_capture reply. Raises ValueError if the shape cannot be sent."""
+    mask = np.asarray(mask, dtype=bool)
+    h, w = mask.shape
+    for scale in CAPTURE_SCALES:
+        sent = mask
+        if scale < 1.0:
+            size = (max(1, int(round(w * scale))), max(1, int(round(h * scale))))
+            sent = cv2.resize(mask.astype(np.uint8) * 255, size,
+                              interpolation=cv2.INTER_AREA) >= 128
+        msg = {
+            "type": "shape_capture",
+            "request_id": int(request_id),
+            "ok": True,
+            "error": "",
+            "w": int(sent.shape[1]),
+            "h": int(sent.shape[0]),
+            "stability": round(float(stability), 3),
+            "mask_png_b64": mask_to_png_b64(sent, compression=9),
+        }
+        try:
+            if len(encode_message(msg)) <= SAFE_DATAGRAM:
+                return msg
+        except ValueError:
+            pass
+    raise ValueError("the shape is too detailed to send in one datagram")
+
+
+def make_shape_capture_error(request_id: int, error: str) -> Dict[str, Any]:
+    return {"type": "shape_capture", "request_id": int(request_id), "ok": False,
+            "error": str(error)}
