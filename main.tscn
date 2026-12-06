@@ -1,10 +1,18 @@
 [gd_scene format=3 uid="uid://f3fkytfks1bw"]
 
 [ext_resource type="Script" uid="uid://b1vq6uh5nmdw3" path="res://ParticleWall.gd" id="1_script"]
+[ext_resource type="Texture2D" uid="uid://ccqhdjy7yth5w" path="res://HoleMask/captured/shape_20261205_153047.png" id="2_272bh"]
 [ext_resource type="PackedScene" uid="uid://c8iu2u8xoubx5" path="res://ParticleField/ParticleField.tscn" id="2_field"]
-[ext_resource type="Texture2D" uid="uid://brxpkv0d637ar" path="res://HoleMask/circle_soft.png" id="2_h2yge"]
+[ext_resource type="Texture2D" uid="uid://b7l8o5adytutj" path="res://HoleMask/captured/shape_20261205_154239.png" id="3_5vw27"]
 [ext_resource type="Script" uid="uid://cyacflp46yiqw" path="res://HandTracking/scripts/distance_receiver.gd" id="4_1bvp3"]
+[ext_resource type="Texture2D" uid="uid://bnvvhnb54hjxj" path="res://HoleMask/captured/shape_20261205_154643.png" id="4_kek77"]
 [ext_resource type="Script" uid="uid://c1k31l34ehe03" path="res://VisionLink.gd" id="4_link"]
+[ext_resource type="Texture2D" uid="uid://rfrexoxrhbvt" path="res://HoleMask/captured/shape_20261205_161306.png" id="5_ycdy4"]
+[ext_resource type="Texture2D" uid="uid://cvxc3wh41btd7" path="res://HoleMask/captured/shape_20261205_161353.png" id="6_w48qg"]
+[ext_resource type="Texture2D" uid="uid://dk7w6ws7muln4" path="res://HoleMask/captured/shape_20261205_161408.png" id="7_vivmo"]
+[ext_resource type="Texture2D" uid="uid://dn3j2wexa8lir" path="res://HoleMask/captured/shape_20261205_161445.png" id="8_2cqfq"]
+[ext_resource type="Texture2D" uid="uid://tf454ckk0lbn" path="res://HoleMask/captured/shape_20261205_161526.png" id="9_yaehf"]
+[ext_resource type="Texture2D" uid="uid://o2r1kteibfo0" path="res://HoleMask/captured/shape_20261205_161559.png" id="10_074og"]
 
 [sub_resource type="Environment" id="Environment_wall"]
 background_mode = 1
@@ -21,7 +29,7 @@ glow_bloom = 0.05
 
 [node name="ParticleWall" type="Node3D" unique_id=984364063]
 script = ExtResource("1_script")
-image_mask_rounds = Array[Texture2D]([ExtResource("2_h2yge")])
+image_mask_rounds = Array[Texture2D]([ExtResource("2_272bh"), ExtResource("3_5vw27"), ExtResource("4_kek77"), ExtResource("5_ycdy4"), ExtResource("6_w48qg"), ExtResource("7_vivmo"), ExtResource("8_2cqfq"), ExtResource("9_yaehf"), ExtResource("10_074og")])
 
 [node name="Camera3D" type="Camera3D" parent="." unique_id=248790261]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 9)
