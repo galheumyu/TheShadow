@@ -16,7 +16,7 @@
 
 [sub_resource type="Environment" id="Environment_wall"]
 background_mode = 1
-background_color = Color(0.34034002, 0.34033903, 0.34033927, 1)
+background_color = Color(0.25202772, 0.25202763, 0.25202757, 1)
 ambient_light_source = 1
 ambient_light_color = Color(1, 1, 1, 1)
 ambient_light_energy = 0.0
@@ -40,6 +40,8 @@ fov = 42.0
 environment = SubResource("Environment_wall")
 
 [node name="ParticleField" parent="." unique_id=39570880 instance=ExtResource("2_field")]
+color_saturation = 0.777
+color_spread = 0.348
 
 [node name="VisionLink" type="Node" parent="." unique_id=1503284958]
 script = ExtResource("4_link")

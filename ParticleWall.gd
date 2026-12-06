@@ -11,6 +11,10 @@ const MASK_SIZE := 256
 @export_category("Shape Matching")
 ## Optional image-mask rounds appended after the built-in rounds. Use an opaque 12:7 image with the shape in black and the background in white.
 @export var image_mask_rounds: Array[Texture2D] = []
+## Show round details, the timer, and operator instructions during play.
+@export var show_debug_hud := false
+## Open a separate window with live round details and operator shortcuts.
+@export var show_operator_window := true
 
 @onready var _field: ParticleField = $ParticleField
 @onready var _link: VisionLink = $VisionLink
@@ -33,6 +37,7 @@ var _message_label: Label
 var _progress_bar: ProgressBar
 var _prompt_label: Label
 var _score_label: Label
+var _operator_status: Label
 var _calib_rect: TextureRect
 
 
@@ -42,6 +47,11 @@ func _ready() -> void:
 	_link.calibration_finished.connect(_on_calibration_finished)
 	_collect_image_masks()
 	_build_hud()
+	if show_operator_window:
+		if Engine.is_embedded_in_editor():
+			print("Operator window is hidden in embedded play. Disable Embed Game on Next Play to open it separately.")
+		else:
+			_build_operator_window()
 	# F = record the shape the player is holding, S = save it to the shape library.
 	var shape_recorder := ShapeRecorder.new()
 	shape_recorder.setup(_link)
@@ -298,6 +308,38 @@ func _build_hud() -> void:
 	_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_prompt_label.add_theme_color_override("font_color", Color(0.84, 0.9, 1.0, 0.74))
 
+	_header_label.visible = show_debug_hud
+	_timer_label.visible = show_debug_hud
+	_message_label.visible = show_debug_hud
+	_prompt_label.visible = show_debug_hud
+
+
+func _build_operator_window() -> void:
+	get_tree().root.gui_embed_subwindows = false
+	var window := Window.new()
+	window.title = "Shape Match — Operator"
+	window.force_native = true
+	window.size = Vector2i(440, 200)
+	window.min_size = window.size
+	window.close_requested.connect(window.hide)
+	window.window_input.connect(_unhandled_input)
+	window.focus_exited.connect(func() -> void: _space_held = false)
+
+	_operator_status = Label.new()
+	_operator_status.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_operator_status.offset_left = 16.0
+	_operator_status.offset_top = 16.0
+	_operator_status.offset_right = -16.0
+	_operator_status.offset_bottom = -16.0
+	_operator_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_operator_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_operator_status.add_theme_font_size_override("font_size", 16)
+	window.add_child(_operator_status)
+	add_child(window)
+	if window.is_embedded():
+		window.hide()
+		print("Operator window is hidden because this run only supports embedded subwindows.")
+
 
 func _make_label(parent: Control, preset: Control.LayoutPreset, top: float, bottom: float, font_size: int) -> Label:
 	var label := Label.new()
@@ -352,6 +394,11 @@ func _update_hud() -> void:
 	if Time.get_ticks_msec() < _status_until:
 		_prompt_label.text = _status_text
 	_prompt_label.text += "  |  C = recalibrate"
+	if _operator_status != null:
+		_operator_status.text = "%s\nTIME  %02d   |   %s\n\n%s\n%s" % [
+			_header_label.text, ceili(_time_remaining), _score_label.text,
+			_message_label.text, _prompt_label.text,
+		]
 
 
 func _update_particle_feedback() -> void:
