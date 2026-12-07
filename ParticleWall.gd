@@ -60,6 +60,7 @@ var _last_shadow: Texture2D
 var _status_text := ""
 var _status_until := 0
 var _valid_image_masks: Array[Texture2D] = []
+var _audio: GameAudio
 
 var _header_label: Label
 var _timer_label: Label
@@ -87,6 +88,8 @@ func _ready() -> void:
 	var shape_recorder := ShapeRecorder.new()
 	shape_recorder.setup(_link)
 	add_child(shape_recorder)
+	_audio = GameAudio.new()
+	add_child(_audio)
 	_apply_target_shape()
 	_update_hud()
 
@@ -122,6 +125,7 @@ func _process(delta: float) -> void:
 			_advance_round()
 
 	_update_particle_feedback()
+	_audio.update(delta, _state == GameState.PLAYING and _link.valid, _link.iou, _match_held)
 	_update_hud()
 
 
@@ -239,6 +243,7 @@ func _start_round() -> void:
 	_transition_elapsed = 0.0
 	_match_held = false
 	_apply_target_shape()
+	_audio.round_started()
 
 
 func _finish_round(success: bool) -> void:
@@ -246,9 +251,11 @@ func _finish_round(success: bool) -> void:
 	_transition_elapsed = 0.0
 	if success:
 		_state = GameState.ROUND_SUCCESS
+		_audio.round_succeeded()
 	else:
 		_state = GameState.ROUND_FAILED
 		_match_elapsed = 0.0
+		_audio.round_failed()
 
 
 func _apply_target_shape() -> void:
