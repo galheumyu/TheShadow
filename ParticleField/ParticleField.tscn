@@ -5,6 +5,8 @@
 [ext_resource type="Shader" uid="uid://di3amjjc8x5y2" path="res://ParticleField/particle_motion.gdshader" id="3_motion"]
 [ext_resource type="Texture2D" uid="uid://lcdgrnptpdg" path="res://ParticleField/Paticle_tex1.png" id="4_rcocm"]
 [ext_resource type="Texture2D" uid="uid://brxpkv0d637ar" path="res://HoleMask/circle_soft.png" id="5_mask"]
+[ext_resource type="Shader" uid="uid://cmcn0pdiy2e6k" path="res://ParticleField/hole_outline.gdshader" id="6_outline"]
+[ext_resource type="Shader" uid="uid://b6tonvsithgj4" path="res://ParticleField/edge_particle.gdshader" id="7_edge"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_dust"]
 render_priority = 0
@@ -19,11 +21,12 @@ shader_parameter/color_spread = 0.45
 shader_parameter/emission_strength = 1.45
 shader_parameter/rim_emission_boost = 1.45
 shader_parameter/hole_keep_threshold = 0.55
-shader_parameter/wall_edge_hide_texels = 3.0
+shader_parameter/wall_edge_hide_texels = 0.0
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_motion"]
 shader = ExtResource("3_motion")
 shader_parameter/hole_mask = ExtResource("5_mask")
+shader_parameter/rim_contour_count = 0
 shader_parameter/shadow_pull_strength = 4.0
 shader_parameter/shadow_band = 0.03
 shader_parameter/shadow_guard_lo = 0.85
@@ -40,7 +43,7 @@ shader_parameter/hole_keep_threshold = 0.55
 shader_parameter/wall_edge_clearance = 0.0
 shader_parameter/wall_edge_start = 0.6
 shader_parameter/wall_edge_end = 5.0
-shader_parameter/rim_birth_chance = 0.42
+shader_parameter/rim_birth_chance = 0.0
 shader_parameter/rim_project = 0.9
 shader_parameter/rim_spring = 2.0
 shader_parameter/rim_fv_strength = 1.2
@@ -57,6 +60,39 @@ shader_parameter/scale_max = 1.13800005242506
 [sub_resource type="QuadMesh" id="QuadMesh_dot"]
 size = Vector2(0.14, 0.14)
 
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_outline"]
+render_priority = 1
+shader = ExtResource("6_outline")
+shader_parameter/hole_mask = ExtResource("5_mask")
+shader_parameter/hole_keep_threshold = 0.55
+shader_parameter/outline_texels = 2.0
+shader_parameter/outline_color = Vector3(0.55, 0.88, 1)
+shader_parameter/outline_emission = 2.8
+shader_parameter/match_score = 0.0
+
+[sub_resource type="QuadMesh" id="QuadMesh_outline"]
+size = Vector2(12, 7)
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_edge"]
+render_priority = 2
+shader = ExtResource("7_edge")
+shader_parameter/particle_tex = ExtResource("4_rcocm")
+shader_parameter/distance_proximity = 0.0
+shader_parameter/match_score = 0.0
+shader_parameter/color_saturation = 0.5
+shader_parameter/color_spread = 0.45
+shader_parameter/emission_strength = 1.9
+shader_parameter/flow_amplitude = 0.015
+shader_parameter/flow_speed = 3.0000001425
+
+[sub_resource type="QuadMesh" id="QuadMesh_rim"]
+size = Vector2(0.12, 0.12)
+
+[sub_resource type="MultiMesh" id="MultiMesh_rim"]
+transform_format = 1
+use_custom_data = true
+mesh = SubResource("QuadMesh_rim")
+
 [node name="ParticleField" type="Node3D" unique_id=132131684]
 script = ExtResource("1_script")
 hole_mask = ExtResource("5_mask")
@@ -72,3 +108,15 @@ visibility_aabb = AABB(-8, -5, -1, 16, 10, 2)
 local_coords = true
 process_material = SubResource("ShaderMaterial_motion")
 draw_pass_1 = SubResource("QuadMesh_dot")
+
+[node name="HoleOutline" type="MeshInstance3D" parent="." unique_id=2030085880]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.02)
+visible = false
+material_override = SubResource("ShaderMaterial_outline")
+cast_shadow = 0
+mesh = SubResource("QuadMesh_outline")
+
+[node name="StaticRim" type="MultiMeshInstance3D" parent="." unique_id=1895999349]
+material_override = SubResource("ShaderMaterial_edge")
+cast_shadow = 0
+multimesh = SubResource("MultiMesh_rim")

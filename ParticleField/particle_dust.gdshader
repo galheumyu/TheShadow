@@ -14,7 +14,7 @@ uniform float emission_strength : hint_range(0.0, 8.0) = 1.45;
 uniform float rim_emission_boost : hint_range(1.0, 4.0) = 1.45;
 uniform float hole_keep_threshold : hint_range(0.0, 1.0) = 0.55;
 // Hide wall within this many texels of the hole edge so a second ring cannot show.
-uniform float wall_edge_hide_texels : hint_range(1.0, 8.0) = 3.0;
+uniform float wall_edge_hide_texels : hint_range(0.0, 8.0) = 0.0;
 
 varying float hole_fade;
 varying float is_rim_v;

@@ -2,14 +2,12 @@ extends Node3D
 
 enum GameState { INTRO, PLAYING, ROUND_SUCCESS, ROUND_FAILED, COMPLETE }
 
-const SHAPES := ["CIRCLE", "TRIANGLE", "SQUARE", "MOON"]
 const ROUND_DURATION := 35.0
 const MATCH_HOLD_DURATION := 2.0
 const SUCCESS_PAUSE := 1.5
-const MASK_SIZE := 256
 
 @export_category("Shape Matching")
-## Optional image-mask rounds appended after the built-in rounds. Use an opaque 12:7 image with the shape in black and the background in white.
+## Ordered image-mask rounds. Use an opaque 12:7 image with the shape in black and the background in white.
 @export var image_mask_rounds: Array[Texture2D] = []
 ## Show round details, the timer, and operator instructions during play.
 @export var show_debug_hud := false
@@ -194,11 +192,10 @@ func _finish_round(success: bool) -> void:
 
 
 func _apply_target_shape() -> void:
-	var mask: Texture2D
-	if _shape_index < SHAPES.size():
-		mask = _create_hole_mask(SHAPES[_shape_index])
-	else:
-		mask = _valid_image_masks[_shape_index - SHAPES.size()]
+	if _valid_image_masks.is_empty():
+		push_error("No image masks assigned to image_mask_rounds.")
+		return
+	var mask: Texture2D = _valid_image_masks[clampi(_shape_index, 0, _valid_image_masks.size() - 1)]
 	_field.set_hole_mask(mask)
 	# Vision uses the same hardened mask the particles see.
 	_link.set_target(_field.hole_mask if _field.hole_mask else mask, _shape_index)
@@ -211,60 +208,24 @@ func _collect_image_masks() -> void:
 			push_error("Image-mask round %d has no texture assigned." % (index + 1))
 			continue
 		_valid_image_masks.append(mask)
+	if _valid_image_masks.is_empty():
+		push_error("image_mask_rounds is empty — add captured shape textures to play.")
 
 
 func _round_count() -> int:
-	return SHAPES.size() + _valid_image_masks.size()
+	return _valid_image_masks.size()
 
 
 func _round_name(index: int) -> String:
-	if index < SHAPES.size():
-		return SHAPES[index]
-
-	var mask := _valid_image_masks[index - SHAPES.size()]
+	if _valid_image_masks.is_empty():
+		return "NONE"
+	var mask := _valid_image_masks[clampi(index, 0, _valid_image_masks.size() - 1)]
 	var mask_name := mask.resource_name
 	if mask_name.is_empty():
 		mask_name = mask.resource_path.get_file().get_basename()
 	if mask_name.is_empty():
-		mask_name = "IMAGE %d" % (index - SHAPES.size() + 1)
+		mask_name = "IMAGE %d" % (index + 1)
 	return mask_name.replace("_", " ").to_upper()
-
-
-func _create_hole_mask(shape_name: String) -> Texture2D:
-	var aspect := _field.wall_half_extents.aspect()
-	var image := Image.create(MASK_SIZE, MASK_SIZE, false, Image.FORMAT_RGBA8)
-	for pixel_y in range(MASK_SIZE):
-		for pixel_x in range(MASK_SIZE):
-			var covered_samples := 0
-			for sample_y in range(2):
-				for sample_x in range(2):
-					var x := ((pixel_x + (float(sample_x) + 0.5) * 0.5) / MASK_SIZE) * 2.0 - 1.0
-					var y := ((pixel_y + (float(sample_y) + 0.5) * 0.5) / MASK_SIZE) * 2.0 - 1.0
-					if _point_is_inside_shape(shape_name, x * aspect, y):
-						covered_samples += 1
-
-			var outside_value := 1.0 - float(covered_samples) / 4.0
-			image.set_pixel(pixel_x, pixel_y, Color(outside_value, outside_value, outside_value, 1.0))
-
-	return ImageTexture.create_from_image(image)
-
-
-func _point_is_inside_shape(shape_name: String, shape_x: float, y: float) -> bool:
-	match shape_name:
-		"CIRCLE":
-			return Vector2(shape_x, y).length_squared() <= 0.34 * 0.34
-		"TRIANGLE":
-			return y >= -0.34 and y <= 0.34 and absf(shape_x) <= (y + 0.34) * 0.5
-		"SQUARE":
-			return absf(shape_x) <= 0.31 and absf(y) <= 0.31
-		"MOON":
-			var centered_point := Vector2(shape_x, y)
-			var inner_circle_point := Vector2(shape_x - 0.14, y)
-			return (
-				centered_point.length_squared() <= 0.34 * 0.34
-				and inner_circle_point.length_squared() >= 0.30 * 0.30
-			)
-	return false
 
 
 func _build_hud() -> void:

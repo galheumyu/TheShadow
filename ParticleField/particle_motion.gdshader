@@ -9,6 +9,9 @@ render_mode disable_velocity;
 
 uniform sampler2D hole_mask : filter_nearest, repeat_disable;
 uniform sampler2D shadow_mask : filter_linear, repeat_disable, hint_default_transparent;
+// 1×N texture of edge UVs (RG). Rim particles spawn uniformly along this contour.
+uniform sampler2D rim_contour : filter_nearest, repeat_disable, hint_default_black;
+uniform int rim_contour_count = 0;
 // Light stir of outer wall only.
 uniform float shadow_pull_strength : hint_range(0.0, 80.0) = 4.0;
 uniform float shadow_band : hint_range(0.005, 0.1) = 0.03;
@@ -71,6 +74,30 @@ float mask_at(vec2 uv) {
 
 vec2 world_to_uv(vec2 pos) {
 	return pos / wall_half_extents * 0.5 + vec2(0.5);
+}
+
+vec2 uv_to_world(vec2 uv) {
+	return (uv * 2.0 - vec2(1.0)) * wall_half_extents;
+}
+
+vec2 contour_uv(int i) {
+	int n = max(rim_contour_count, 1);
+	int idx = i % n;
+	if (idx < 0) {
+		idx += n;
+	}
+	float u = (float(idx) + 0.5) / float(n);
+	return texture(rim_contour, vec2(u, 0.5)).rg;
+}
+
+vec2 contour_tangent(int i) {
+	vec2 a = uv_to_world(contour_uv(i));
+	vec2 b = uv_to_world(contour_uv(i + 1));
+	vec2 tt = b - a;
+	if (length(tt) > 1e-5) {
+		return normalize(tt);
+	}
+	return vec2(1.0, 0.0);
 }
 
 float shadow_at(vec2 uv) {
@@ -188,7 +215,20 @@ vec2 reseat_rim_from_ray(vec2 pos) {
 	return snap_to_edge(p, 1.0);
 }
 
-vec2 keep_rim_on_edge(vec2 pos) {
+// Prefer contour table (uniform along silhouette). Radial ray is fallback only.
+vec2 reseat_rim(vec2 pos, uint particle_index) {
+	if (rim_contour_count >= 2) {
+		uint seed = particle_index * 747796405u + 2891336453u + uint(TIME * 97.0);
+		int i = int(next_rand(seed) * float(rim_contour_count));
+		vec2 p = uv_to_world(contour_uv(i));
+		p = snap_to_edge(p, 1.0);
+		p = snap_to_edge(p, 0.0);
+		return p;
+	}
+	return reseat_rim_from_ray(pos);
+}
+
+vec2 keep_rim_on_edge(vec2 pos, uint particle_index) {
 	vec2 uv0 = world_to_uv(pos);
 	float m0 = mask_at(uv0);
 	float on0 = on_hole_edge(uv0);
@@ -200,7 +240,7 @@ vec2 keep_rim_on_edge(vec2 pos) {
 	float g0 = length(grad0);
 	// Far from the contour: one-shot reseat onto the edge (no field walk).
 	if (g0 <= 1e-3) {
-		return reseat_rim_from_ray(pos);
+		return reseat_rim(pos, particle_index);
 	}
 
 	// Near the contour: tiny return steps only.
@@ -225,7 +265,7 @@ vec2 keep_rim_on_edge(vec2 pos) {
 	// Still not seated after local steps — snap once instead of walking farther.
 	vec2 uv1 = world_to_uv(pos);
 	if (!(on_hole_edge(uv1) > 0.5 && mask_at(uv1) >= hole_keep_threshold)) {
-		return reseat_rim_from_ray(pos);
+		return reseat_rim(pos, particle_index);
 	}
 	return pos;
 }
@@ -301,15 +341,27 @@ void make_birth(
 	if (next_rand(seed) < rim_birth_chance) {
 		out_role = 1.0;
 		out_dir = next_rand(seed) < 0.5 ? 1.0 : -1.0;
-		// Seed an angle, then binary-search onto the real silhouette (works for non-circles).
-		float ang = fract((float(index_in) + 0.5) * 0.6180339887) * TAU;
-		vec2 dir2 = vec2(cos(ang), sin(ang));
-		vec2 p = reseat_rim_from_ray(dir2 * length(wall_half_extents) * 0.98);
-		vec2 g0 = mask_gradient(world_to_uv(p));
-		float glen = length(g0);
-		vec2 tt = glen > 1e-4 ? normalize(vec2(-g0.y, g0.x)) : vec2(1.0, 0.0);
-		p += tt * (fract(float(index_in) * 0.3819660112) - 0.5) * 0.08;
-		p = keep_rim_on_edge(p);
+		vec2 p;
+		vec2 tt;
+		if (rim_contour_count >= 2) {
+			// Uniform along baked silhouette — works for concave / multi-piece masks.
+			int i = int(fract((float(index_in) + 0.5) * 0.6180339887) * float(rim_contour_count));
+			p = uv_to_world(contour_uv(i));
+			p = snap_to_edge(p, 1.0);
+			vec2 g0 = mask_gradient(world_to_uv(p));
+			float glen = length(g0);
+			tt = glen > 1e-4 ? normalize(vec2(-g0.y, g0.x)) : contour_tangent(i);
+			p += tt * (fract(float(index_in) * 0.3819660112) - 0.5) * 0.03;
+		} else {
+			float ang = fract((float(index_in) + 0.5) * 0.6180339887) * TAU;
+			vec2 dir2 = vec2(cos(ang), sin(ang));
+			p = reseat_rim_from_ray(dir2 * length(wall_half_extents) * 0.98);
+			vec2 g0 = mask_gradient(world_to_uv(p));
+			float glen = length(g0);
+			tt = glen > 1e-4 ? normalize(vec2(-g0.y, g0.x)) : vec2(1.0, 0.0);
+			p += tt * (fract(float(index_in) * 0.3819660112) - 0.5) * 0.08;
+		}
+		p = keep_rim_on_edge(p, index_in);
 		out_pos = vec3(p.x, p.y, 0.0);
 		out_vel = vec3(tt * rim_tangent_speed * out_dir, 0.0);
 	} else {
@@ -411,7 +463,7 @@ void process() {
 			}
 
 			pos.xy += vel * DELTA;
-			pos.xy = keep_rim_on_edge(pos.xy);
+			pos.xy = keep_rim_on_edge(pos.xy, uint(INDEX));
 			pos.z = 0.0;
 
 			vec2 uv2 = world_to_uv(pos.xy);
@@ -495,7 +547,8 @@ void process() {
 		}
 
 		// Soft inward bounce — hard clamp was piling a bright rectangular "outer rim".
-		float margin = 0.2;
+		// Keep near zero so wall dust reaches the viewport edge (large margin left a blank frame).
+		float margin = 0.02;
 		vec2 lim = wall_half_extents - vec2(margin);
 		if (abs(pos.x) > lim.x) {
 			pos.x = clamp(pos.x, -lim.x, lim.x);
