@@ -14,11 +14,7 @@
 [ext_resource type="Texture2D" uid="uid://tf454ckk0lbn" path="res://HoleMask/captured/shape_20261205_161526.png" id="9_yaehf"]
 [ext_resource type="Texture2D" uid="uid://o2r1kteibfo0" path="res://HoleMask/captured/shape_20261205_161559.png" id="10_074og"]
 [ext_resource type="Shader" uid="uid://toelvrlao5xe" path="res://shadow_background.gdshader" id="11_background"]
-
-[ext_resource type="Shader" path="res://screen_grain.gdshader" id="12_grain"]
-
-[sub_resource type="ShaderMaterial" id="ShaderMaterial_screen_grain"]
-shader = ExtResource("12_grain")
+[ext_resource type="Shader" uid="uid://d25cusy3lkgxm" path="res://screen_grain.gdshader" id="12_grain"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_background"]
 shader = ExtResource("11_background")
@@ -41,6 +37,12 @@ glow_normalized = true
 glow_intensity = 0.35
 glow_strength = 0.65
 glow_bloom = 0.05
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_screen_grain"]
+shader = ExtResource("12_grain")
+shader_parameter/strength = 0.085
+shader_parameter/grain_size = 2.0
+shader_parameter/refresh_rate = 8.0
 
 [node name="ParticleWall" type="Node3D" unique_id=984364063]
 script = ExtResource("1_script")
@@ -76,10 +78,10 @@ script = ExtResource("4_link")
 [node name="HandDistanceReceiver" type="Node" parent="." unique_id=480294141]
 script = ExtResource("4_1bvp3")
 
-[node name="ScreenGrain" type="CanvasLayer" parent="."]
+[node name="ScreenGrain" type="CanvasLayer" parent="." unique_id=368967949]
 layer = 15
 
-[node name="Grain" type="ColorRect" parent="ScreenGrain"]
+[node name="Grain" type="ColorRect" parent="ScreenGrain" unique_id=1840690020]
 material = SubResource("ShaderMaterial_screen_grain")
 anchors_preset = 15
 anchor_right = 1.0

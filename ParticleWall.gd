@@ -2,6 +2,31 @@ extends Node3D
 
 enum GameState { INTRO, PLAYING, ROUND_SUCCESS, ROUND_FAILED, COMPLETE }
 
+class MatchHoldMeter extends Control:
+	var progress := 0.0
+
+	func set_progress(value: float) -> void:
+		if progress == value:
+			return
+		progress = value
+		queue_redraw()
+
+	func _draw() -> void:
+		var track := Rect2(Vector2(0.5, 0.5), size - Vector2.ONE)
+		draw_rect(track, Color(0.02, 0.02, 0.06, 0.32))
+		if progress > 0.0:
+			var end_x := lerpf(track.position.x, track.end.x, progress)
+			var points := PackedVector2Array([
+				track.position, Vector2(end_x, track.position.y),
+				Vector2(end_x, track.end.y), Vector2(track.position.x, track.end.y),
+			])
+			var dim := Color(0.84, 0.87, 0.95, 0.28)
+			var bright := Color(0.98, 0.98, 1.0, 0.95)
+			draw_polygon(points, PackedColorArray([dim, bright, bright, dim]))
+			draw_line(Vector2(end_x, -5.0), Vector2(end_x, size.y + 5.0), bright, 1.0, true)
+		draw_rect(track, Color(0.93, 0.94, 1.0, 0.8), false, 1.0)
+
+
 const ROUND_DURATION := 35.0
 const MATCH_HOLD_DURATION := 2.0
 const SUCCESS_PAUSE := 1.5
@@ -32,9 +57,9 @@ var _valid_image_masks: Array[Texture2D] = []
 var _header_label: Label
 var _timer_label: Label
 var _message_label: Label
-var _progress_bar: ProgressBar
 var _prompt_label: Label
 var _score_label: Label
+var _match_hold_meter: MatchHoldMeter
 var _operator_status: Label
 var _calib_rect: TextureRect
 
@@ -249,21 +274,24 @@ func _build_hud() -> void:
 	_message_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
-	_progress_bar = ProgressBar.new()
-	_progress_bar.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	_progress_bar.offset_left = 280.0
-	_progress_bar.offset_top = -106.0
-	_progress_bar.offset_right = -280.0
-	_progress_bar.offset_bottom = -82.0
-	_progress_bar.min_value = 0.0
-	_progress_bar.max_value = MATCH_HOLD_DURATION
-	_progress_bar.show_percentage = false
-	_progress_bar.modulate = Color(1.0, 0.82, 0.35, 1.0)
-	root.add_child(_progress_bar)
-
-	_score_label = _make_label(root, Control.PRESET_TOP_LEFT, 18.0, 48.0, 20)
-	_score_label.position = Vector2(24, 18)
+	_score_label = _make_label(root, Control.PRESET_TOP_LEFT, 53.0, 83.0, 20)
+	_score_label.anchor_left = 0.155
+	_score_label.anchor_right = 0.155
+	_score_label.offset_left = -180.0
+	_score_label.offset_right = -12.0
+	_score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_score_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_score_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.72, 0.86))
+
+	_match_hold_meter = MatchHoldMeter.new()
+	_match_hold_meter.name = "MatchHoldMeter"
+	_match_hold_meter.anchor_left = 0.155
+	_match_hold_meter.anchor_right = 0.845
+	_match_hold_meter.offset_top = 58.0
+	_match_hold_meter.offset_bottom = 78.0
+	_match_hold_meter.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_match_hold_meter)
+	_match_hold_meter.resized.connect(_match_hold_meter.queue_redraw)
 
 	_prompt_label = _make_label(root, Control.PRESET_BOTTOM_WIDE, -70.0, -20.0, 18)
 	_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -329,7 +357,8 @@ func _update_hud() -> void:
 	]
 	_timer_label.text = "TIME  %02d" % ceili(_time_remaining)
 	_score_label.text = ("SIMILARITY  %.2f" % _link.iou) if _link.valid else "SIMILARITY  --"
-	_progress_bar.value = minf(_match_elapsed, MATCH_HOLD_DURATION)
+	var hold_progress := 1.0 if _state == GameState.ROUND_SUCCESS else clampf(_match_elapsed / MATCH_HOLD_DURATION, 0.0, 1.0)
+	_match_hold_meter.set_progress(hold_progress)
 
 	match _state:
 		GameState.INTRO:
@@ -342,7 +371,6 @@ func _update_hud() -> void:
 		GameState.ROUND_SUCCESS:
 			_message_label.text = "Shape matched!"
 			_prompt_label.text = "Next shape..."
-			_progress_bar.value = MATCH_HOLD_DURATION
 		GameState.ROUND_FAILED:
 			_message_label.text = "Time's up - try that shape again"
 			_prompt_label.text = "Press ENTER to retry  |  R restart"
