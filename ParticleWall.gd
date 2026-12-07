@@ -277,16 +277,24 @@ func _build_hud() -> void:
 	_score_label = _make_label(root, Control.PRESET_TOP_LEFT, 53.0, 83.0, 20)
 	_score_label.anchor_left = 0.155
 	_score_label.anchor_right = 0.155
-	_score_label.offset_left = -180.0
-	_score_label.offset_right = -12.0
 	_score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_score_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_score_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.72, 0.86))
+	_score_label.add_theme_font_override("font", preload("res://Inter-Medium.ttf"))
+	_score_label.add_theme_color_override("font_color", Color("#FFFFFFFF"))
+	var score_gap := 12.0
+	var score_font := _score_label.get_theme_font("font")
+	var score_size := _score_label.get_theme_font_size("font_size")
+	var score_width := ceilf(score_font.get_string_size("SIMILARITY  0.00", HORIZONTAL_ALIGNMENT_LEFT, -1, score_size).x)
+	var row_shift := (score_width + score_gap) * 0.5
+	_score_label.offset_left = row_shift - score_gap - score_width
+	_score_label.offset_right = row_shift - score_gap
 
 	_match_hold_meter = MatchHoldMeter.new()
 	_match_hold_meter.name = "MatchHoldMeter"
 	_match_hold_meter.anchor_left = 0.155
 	_match_hold_meter.anchor_right = 0.845
+	_match_hold_meter.offset_left = row_shift
+	_match_hold_meter.offset_right = row_shift
 	_match_hold_meter.offset_top = 58.0
 	_match_hold_meter.offset_bottom = 78.0
 	_match_hold_meter.mouse_filter = Control.MOUSE_FILTER_IGNORE
