@@ -1,6 +1,6 @@
 extends Node3D
 
-enum GameState { INTRO, PLAYING, ROUND_SUCCESS, ROUND_FAILED, COMPLETE }
+enum GameState { INTRO, PLAYING, ROUND_SUCCESS, ROUND_FAILED }
 
 class MatchHoldMeter extends Control:
 	var progress := 0.0
@@ -30,6 +30,8 @@ class MatchHoldMeter extends Control:
 const ROUND_DURATION := 35.0
 const MATCH_HOLD_DURATION := 2.0
 const SUCCESS_PAUSE := 1.5
+## After a timeout the game moves on by itself; this is how long the "time's up" screen stays.
+const FAIL_PAUSE := 1.5
 
 @export_category("Shape Matching")
 ## Ordered image-mask rounds. Use an opaque 12:7 image with the shape in black and the background in white.
@@ -43,7 +45,12 @@ const SUCCESS_PAUSE := 1.5
 @onready var _link: VisionLink = $VisionLink
 @onready var _hand_receiver: HandDistanceReceiver = $HandDistanceReceiver
 var _state: GameState = GameState.INTRO
+## Index (into the image masks) of the shape being played; also the target id sent to vision.
 var _shape_index := 0
+## Play order of the current lap: every shape exactly once, shuffled again for each lap.
+var _round_order: Array[int] = []
+var _order_pos := 0
+var _lap := 1
 var _time_remaining := ROUND_DURATION
 var _match_elapsed := 0.0
 var _transition_elapsed := 0.0
@@ -69,6 +76,7 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_fit_particle_wall)
 	_link.calibration_finished.connect(_on_calibration_finished)
 	_collect_image_masks()
+	_reset_order()
 	_build_hud()
 	if show_operator_window:
 		if Engine.is_embedded_in_editor():
@@ -107,14 +115,11 @@ func _process(delta: float) -> void:
 
 		if _state == GameState.PLAYING and _time_remaining <= 0.0:
 			_finish_round(false)
-	elif _state == GameState.ROUND_SUCCESS:
+	elif _state == GameState.ROUND_SUCCESS or _state == GameState.ROUND_FAILED:
 		_transition_elapsed += delta
-		if _transition_elapsed >= SUCCESS_PAUSE:
-			if _shape_index == _round_count() - 1:
-				_state = GameState.COMPLETE
-			else:
-				_shape_index += 1
-				_start_round()
+		var pause := SUCCESS_PAUSE if _state == GameState.ROUND_SUCCESS else FAIL_PAUSE
+		if _transition_elapsed >= pause:
+			_advance_round()
 
 	_update_particle_feedback()
 	_update_hud()
@@ -138,10 +143,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			match _state:
 				GameState.INTRO:
 					_start_round()
-				GameState.ROUND_FAILED:
-					_start_round()
-				GameState.COMPLETE:
-					_start_game()
 		KEY_R:
 			_start_game()
 		KEY_C:
@@ -193,7 +194,41 @@ func _set_status(text: String) -> void:
 
 
 func _start_game() -> void:
-	_shape_index = 0
+	_reset_order()
+	_start_round()
+
+
+## Start over: lap 1 with a fresh shuffle.
+func _reset_order() -> void:
+	_lap = 1
+	_build_round_order(-1)
+	_order_pos = 0
+	_shape_index = _round_order[0] if not _round_order.is_empty() else 0
+
+
+## A lap plays every shape exactly once, in random order. The first shape of a new lap is never
+## the one that ended the previous lap (pass its index as previous_last; -1 for none).
+func _build_round_order(previous_last: int) -> void:
+	_round_order.clear()
+	for index in range(_round_count()):
+		_round_order.append(index)
+	_round_order.shuffle()
+	if _round_order.size() > 1 and _round_order[0] == previous_last:
+		var swap_with := randi_range(1, _round_order.size() - 1)
+		var first := _round_order[0]
+		_round_order[0] = _round_order[swap_with]
+		_round_order[swap_with] = first
+
+
+## Next shape of the lap; after the last one a new, reshuffled lap begins. The game never ends.
+func _advance_round() -> void:
+	_order_pos += 1
+	if _order_pos >= _round_order.size():
+		_lap += 1
+		_build_round_order(_shape_index)
+		_order_pos = 0
+	if not _round_order.is_empty():
+		_shape_index = _round_order[_order_pos]
 	_start_round()
 
 
@@ -358,8 +393,9 @@ func _make_label(parent: Control, preset: Control.LayoutPreset, top: float, bott
 
 
 func _update_hud() -> void:
-	_header_label.text = "SHAPE MATCH  |  ROUND %d/%d  |  TARGET: %s" % [
-		_shape_index + 1,
+	_header_label.text = "SHAPE MATCH  |  LAP %d  |  ROUND %d/%d  |  TARGET: %s" % [
+		_lap,
+		_order_pos + 1,
 		_round_count(),
 		_round_name(_shape_index),
 	]
@@ -380,12 +416,8 @@ func _update_hud() -> void:
 			_message_label.text = "Shape matched!"
 			_prompt_label.text = "Next shape..."
 		GameState.ROUND_FAILED:
-			_message_label.text = "Time's up - try that shape again"
-			_prompt_label.text = "Press ENTER to retry  |  R restart"
-			_timer_label.text = ""
-		GameState.COMPLETE:
-			_message_label.text = "All shapes matched!"
-			_prompt_label.text = "Press ENTER to play again"
+			_message_label.text = "Time's up"
+			_prompt_label.text = "Next shape..."
 			_timer_label.text = ""
 
 	if Time.get_ticks_msec() < _status_until:
