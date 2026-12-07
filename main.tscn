@@ -13,10 +13,25 @@
 [ext_resource type="Texture2D" uid="uid://dn3j2wexa8lir" path="res://HoleMask/captured/shape_20261205_161445.png" id="8_2cqfq"]
 [ext_resource type="Texture2D" uid="uid://tf454ckk0lbn" path="res://HoleMask/captured/shape_20261205_161526.png" id="9_yaehf"]
 [ext_resource type="Texture2D" uid="uid://o2r1kteibfo0" path="res://HoleMask/captured/shape_20261205_161559.png" id="10_074og"]
+[ext_resource type="Shader" uid="uid://toelvrlao5xe" path="res://shadow_background.gdshader" id="11_background"]
+
+[ext_resource type="Shader" path="res://screen_grain.gdshader" id="12_grain"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_screen_grain"]
+shader = ExtResource("12_grain")
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_background"]
+shader = ExtResource("11_background")
+shader_parameter/shadow_color = Color(0.055, 0.055, 0.055, 1)
+shader_parameter/haze_color = Color(0.19, 0.19, 0.19, 1)
+shader_parameter/haze_center = Vector2(0.43, 0.34)
+shader_parameter/haze_variation = 0.22
+shader_parameter/grain_strength = 0.032
 
 [sub_resource type="Environment" id="Environment_wall"]
-background_mode = 1
+background_mode = 3
 background_color = Color(0.25202772, 0.25202763, 0.25202757, 1)
+background_canvas_max_layer = -1
 ambient_light_source = 1
 ambient_light_color = Color(1, 1, 1, 1)
 ambient_light_energy = 0.0
@@ -36,11 +51,23 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 9)
 current = true
 fov = 42.0
 
+[node name="Background" type="CanvasLayer" parent="." unique_id=641707018]
+layer = -1
+
+[node name="Gradient" type="ColorRect" parent="Background" unique_id=307586191]
+material = SubResource("ShaderMaterial_background")
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
 [node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=443426791]
 environment = SubResource("Environment_wall")
 
 [node name="ParticleField" parent="." unique_id=39570880 instance=ExtResource("2_field")]
-color_saturation = 0.777
+color_saturation = 0.53
 color_spread = 0.348
 
 [node name="VisionLink" type="Node" parent="." unique_id=1503284958]
@@ -48,3 +75,15 @@ script = ExtResource("4_link")
 
 [node name="HandDistanceReceiver" type="Node" parent="." unique_id=480294141]
 script = ExtResource("4_1bvp3")
+
+[node name="ScreenGrain" type="CanvasLayer" parent="."]
+layer = 15
+
+[node name="Grain" type="ColorRect" parent="ScreenGrain"]
+material = SubResource("ShaderMaterial_screen_grain")
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
