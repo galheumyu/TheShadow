@@ -24,7 +24,7 @@ class Config:
 
     # Match decision (PLACEHOLDER values).
     iou_smoothing: float = 0.5   # EMA alpha in (0, 1]; 1.0 = no smoothing
-    match_enter: float = 0.75     # smoothed IoU needed to become "matched"
+    match_enter: float = 0.65     # smoothed IoU needed to become "matched"
     match_exit: float = 0.5      # smoothed IoU below which "matched" drops again
 
     # UDP endpoints (PLACEHOLDER ports).

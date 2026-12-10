@@ -166,7 +166,7 @@ def main():
     # Video mode detects at most two hands and returns 21 landmarks per hand.
     # RealSense 彩色画面较暗时，允许置信度稍低的手部检测结果。
     # Allow slightly lower-confidence detections on dim RealSense color frames.
-    hand_confidence = 0.4 if args.realsense else 0.5
+    hand_confidence = 0.2 if args.realsense else 0.45
     options = mp.tasks.vision.HandLandmarkerOptions(
         base_options=mp.tasks.BaseOptions(model_asset_path=str(model)),
         running_mode=mp.tasks.vision.RunningMode.VIDEO, num_hands=2,
