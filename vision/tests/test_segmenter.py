@@ -23,6 +23,20 @@ class SegmenterTest(unittest.TestCase):
         self.img[50:53, 50:53] = 0
         self.assertFalse(ShadowSegmenter(open_ksize=5).segment(self.img).any())
 
+    def test_min_area_filters_each_island_before_closing(self):
+        self.img[40:48, 40:48] = 0      # exactly 64 pixels
+        self.img[40:47, 50:57] = 0      # close enough to merge during closing
+        self.img[80:90, 60:70] = 0      # separate larger shadow
+        segmenter = ShadowSegmenter(blur_ksize=1, open_ksize=1, min_area=64)
+        mask, rejected = segmenter.segment_with_rejected(self.img)
+        self.assertTrue(rejected[44, 53])
+        self.assertFalse((rejected & mask).any())
+        self.assertTrue(mask[44, 44])
+        self.assertFalse(mask[44, 53])
+        self.assertTrue(mask[85, 65])
+        segmenter.min_area = 0
+        self.assertTrue(segmenter.segment(self.img)[44, 53])
+
     def test_threshold_matters(self):
         self.img[100:200, 100:300] = 90       # dim region, not "pure black"
         self.assertFalse(ShadowSegmenter(threshold=60).segment(self.img).any())

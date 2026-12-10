@@ -86,11 +86,19 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.threshold is not None:
         cfg.threshold = args.threshold
 
+    camera_picker = None
     cameras = []
     starting_camera = None
     camera_index = None
     if args.show and args.source.split(":", 1)[0] == "webcam":
+        import tkinter as tk
+        from tkinter import ttk
         from cv2_enumerate_cameras import enumerate_cameras
+
+        # On macOS Tk must initialize Cocoa before OpenCV creates its first window.
+        camera_picker = tk.Tk()
+        camera_picker.title("Shadow camera")
+        camera_picker.protocol("WM_DELETE_WINDOW", camera_picker.withdraw)
 
         camera_index = int(args.source.partition(":")[2] or "0")
         backend = cv2.CAP_MSMF if sys.platform == "win32" else cv2.CAP_ANY
@@ -117,7 +125,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     "Run 'calibrate' first.", args.calibration)
 
     segmenter = ShadowSegmenter(cfg.threshold, cfg.blur_ksize, cfg.open_ksize,
-                                cfg.close_ksize, cfg.border_margin)
+                                cfg.close_ksize, cfg.border_margin, min_area=cfg.min_area)
     tracker = MatchTracker(cfg.match_enter, cfg.match_exit, cfg.iou_smoothing)
     transport = UdpTransport(cfg.listen_addr, cfg.godot_addr)
     pipeline = VisionPipeline(source, calib, segmenter, tracker, transport,
@@ -127,33 +135,30 @@ def cmd_run(args: argparse.Namespace) -> int:
              transport.listen_port, cfg.godot_addr[0], cfg.godot_addr[1])
 
     on_step = None
-    camera_picker = None
     if args.show:
         window = "Shadow preview (O: cameras, Q: quit)" if camera_index is not None else "vision debug (q = quit)"
         cv2.namedWindow(window)
         cv2.createTrackbar("threshold", window, segmenter.threshold, 255,
                            lambda v: setattr(segmenter, "threshold", v))
 
+        cv2.createTrackbar("min shadow area (px)", window, segmenter.min_area, 1024,
+                           lambda v: setattr(segmenter, "min_area", v))
+
         preview = CameraPreview(pipeline, lambda image: cv2.imshow(window, image))
         cv2.setMouseCallback(window, preview.on_mouse)
 
         selected_camera = starting_camera
         if camera_index is not None:
-            import tkinter as tk
-            from tkinter import ttk
-
             idle_image = np.zeros((360, 640, 3), dtype=np.uint8)
-            camera_picker = tk.Tk()
-            camera_picker.title("Shadow camera")
-            camera_picker.protocol("WM_DELETE_WINDOW", camera_picker.withdraw)
             row = ttk.Frame(camera_picker, padding=12)
             row.pack()
             ttk.Label(row, text="Camera").pack(anchor="w", pady=(0, 5))
             names = [camera.name for camera in cameras]
-            choices = ttk.Combobox(row, state="readonly", width=42, values=[
+            camera_labels = [
                 f"{camera.name} ({camera.index})" if names.count(camera.name) > 1 else camera.name
                 for camera in cameras
-            ])
+            ]
+            choices = ttk.Combobox(row, state="readonly", width=42, values=camera_labels)
             choices.pack(fill="x")
             if starting_camera is not None:
                 choices.current(cameras.index(starting_camera))
@@ -164,7 +169,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             nonlocal selected_camera, preview
             if camera_picker is not None:
                 camera_picker.update()
-                choice = choices.current()
+                selection = choices.get()
+                choice = camera_labels.index(selection) if selection in camera_labels else -1
                 if choice >= 0 and cameras[choice] is not selected_camera:
                     selected_camera = cameras[choice]
                     index = selected_camera.index

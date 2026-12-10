@@ -18,6 +18,7 @@ class Config:
     threshold: int = 150       # gray level below which a pixel counts as shadow
     blur_ksize: int = 5        # odd; 1 disables
     open_ksize: int = 5        # removes small specks
+    min_area: int = 64         # minimum connected shadow area in work_size pixels
     close_ksize: int = 7       # fills small holes
     border_margin: int = 12    # pixels ignored along the edge of the calibrated image
                                # (the warp picks up a strip of wall outside the projection)
