@@ -36,7 +36,7 @@ class CameraPreview:
 
         vis = frame.copy()
         if self.drag_index is None and out is not None and out.screen is not None:
-            overlay = render_debug(out.screen, out.shadow, self.pipeline.target_mask)
+            overlay = render_debug(out.screen, out.shadow, self.pipeline.target_mask, out.rejected)
             cv2.warpPerspective(overlay, active.homography(self.pipeline.work_size), size,
                                 dst=vis, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                                 borderMode=cv2.BORDER_TRANSPARENT)

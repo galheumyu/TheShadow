@@ -28,7 +28,8 @@ HEARTBEAT_TIMEOUT = 6.0     # seconds without a message from Godot before exitin
 class StepResult:
     result: dict                          # the match message that was sent
     screen: Optional[np.ndarray]          # calibrated camera image (None if not valid)
-    shadow: Optional[np.ndarray]          # bool shadow mask (None if not valid)
+    shadow: Optional[np.ndarray]          # retained shadow mask
+    rejected: Optional[np.ndarray] = None  # preview only
 
 
 class VisionPipeline:
@@ -203,10 +204,10 @@ class VisionPipeline:
         t = time.monotonic() - self._t0
 
         calibrated = self.calibration is not None and self.calibration.matches_frame(frame)
-        screen = shadow = None
+        screen = shadow = rejected = None
         if calibrated:
             screen = self.calibration.warp(frame, self.work_size)
-            shadow = self.segmenter.segment(screen)
+            shadow, rejected = self.segmenter.segment_with_rejected(screen)
             # Kept even without a target, so a shape can be recorded at any time.
             self._recent_shadows.append((time.monotonic(), shadow))
         valid = calibrated and self.target_mask is not None
@@ -216,7 +217,7 @@ class VisionPipeline:
             result = make_match(self.target_id, self.frame_id, t, 0.0, 0.0, 0.0, 0.0,
                                 False, False)
             self.transport.send(result)
-            return StepResult(result, None, None)
+            return StepResult(result, screen, shadow, rejected)
 
         scores = compute_scores(shadow, self.target_mask)
         now = time.monotonic()
@@ -228,7 +229,7 @@ class VisionPipeline:
         result = make_match(self.target_id, self.frame_id, t, iou_smoothed, scores.iou,
                             scores.coverage, scores.overflow, matched, True, shadow)
         self.transport.send(result)
-        return StepResult(result, screen, shadow)
+        return StepResult(result, screen, shadow, rejected)
 
     def run(self, on_step: Optional[Callable[[Optional[StepResult]], Optional[bool]]] = None,
             max_frames: Optional[int] = None) -> None:
@@ -254,15 +255,16 @@ class VisionPipeline:
 
 
 def render_debug(screen: Optional[np.ndarray], shadow: Optional[np.ndarray],
-                 target: Optional[np.ndarray]) -> Optional[np.ndarray]:
-    """Calibrated image dimmed, shadow tinted red, target outline in green."""
+                 target: Optional[np.ndarray], rejected: Optional[np.ndarray] = None) -> Optional[np.ndarray]:
+    """Calibrated image dimmed, retained shadows red, rejected islands light blue, target outline green."""
     if screen is None:
         return None
     vis = cv2.convertScaleAbs(screen, alpha=0.6)
-    if shadow is not None:
-        tinted = cv2.convertScaleAbs(vis, alpha=0.5)
-        cv2.add(tinted, (0, 0, 128, 0), dst=tinted)
-        cv2.copyTo(tinted, shadow.astype(np.uint8), vis)
+    for mask, tint in ((rejected, (128, 104, 68, 0)), (shadow, (0, 0, 128, 0))):
+        if mask is not None:
+            tinted = cv2.convertScaleAbs(vis, alpha=0.5)
+            cv2.add(tinted, tint, dst=tinted)
+            cv2.copyTo(tinted, mask.astype(np.uint8), vis)
     if target is not None:
         contours, _ = cv2.findContours(target.astype(np.uint8), cv2.RETR_EXTERNAL,
                                        cv2.CHAIN_APPROX_SIMPLE)

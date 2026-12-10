@@ -40,7 +40,8 @@ Two terminals: Godot runs the game, this folder runs vision.
    ```
    `--show` displays the full camera view with four numbered calibration corners.
    Drag a corner to preview the region. Release to apply and save it.
-   The red shadow overlay, green target outline and threshold slider remain available.
+   Use `threshold` to select dark pixels and `min shadow area (px)` to discard small isolated shadows.
+   Area is measured in the 640×360 working image. The default is 64 pixels; 0 disables the area filter.
 3. In the game press R (or ENTER) to start a round.
 
 `--size` is not optional: the calibration corners are stored for one camera resolution, and
